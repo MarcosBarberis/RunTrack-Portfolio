@@ -1,6 +1,7 @@
 import { clearSession } from '../services/api';
 import { useState } from 'react';
 import { Link, useLocation, useNavigate, Outlet } from 'react-router-dom';
+import CoachBell from './CoachBell';
 import {
   LayoutDashboard,
   Users,
@@ -11,7 +12,9 @@ import {
   Layers,
   CalendarClock,
   CreditCard,
-  FileText 
+  FileText,
+  UserCog,
+  Mail,
 } from 'lucide-react';
 
 const navItems = [
@@ -23,6 +26,8 @@ const navItems = [
   { name: 'Crear Entrenamientos', path: '/coach/eventos-entrenamiento', icon: CalendarClock },
   { name: 'Cuotas', path: '/coach/cuotas', icon: CreditCard },
   { name: 'Documentos', path: '/coach/documentos', icon: FileText },
+  { name: 'Comunicados', path: '/coach/correos', icon: Mail },
+  { name: 'Mi cuenta', path: '/coach/cuenta', icon: UserCog },
 
 ];
 
@@ -188,7 +193,8 @@ export default function Layout() {
               <span className="text-sm text-slate-400 font-body">System Active</span>
             </div>
             <div className="ml-auto flex items-center gap-x-4">
-              <span className="text-sm text-slate-400 font-mono">
+              <CoachBell />
+              <span className="hidden sm:inline text-sm text-slate-400 font-mono">
                 {new Date().toLocaleDateString('en-US', {
                   weekday: 'short',
                   year: 'numeric',

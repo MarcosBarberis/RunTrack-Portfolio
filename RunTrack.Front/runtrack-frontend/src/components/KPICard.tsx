@@ -9,6 +9,7 @@ interface KPICardProps {
     positive: boolean;
   };
   color: 'blue' | 'orange' | 'green' | 'purple' | 'red';
+  trendLabel?: string;
 }
 
 const colorClasses = {
@@ -49,7 +50,7 @@ const colorClasses = {
   },
 };
 
-export default function KPICard({ title, value, icon: Icon, trend, color }: KPICardProps) {
+export default function KPICard({ title, value, icon: Icon, trend, color, trendLabel = 'vs anterior' }: KPICardProps) {
   const colors = colorClasses[color];
 
   return (
@@ -63,7 +64,7 @@ export default function KPICard({ title, value, icon: Icon, trend, color }: KPIC
               <span className={`text-xs font-semibold ${trend.positive ? 'text-green-400' : 'text-red-400'}`}>
                 {trend.positive ? '↑' : '↓'} {Math.abs(trend.value)}%
               </span>
-              <span className="text-xs text-slate-500">vs last week</span>
+              <span className="text-xs text-slate-500">{trendLabel}</span>
             </div>
           )}
         </div>

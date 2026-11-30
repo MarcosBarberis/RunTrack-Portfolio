@@ -34,11 +34,11 @@ Desarrollada a medida y en producción para el grupo de entrenamiento **AF Runni
 
 La coach de AF Running entrena a decenas de corredores y necesita saber, cada semana, quién vino, quién está al día con la cuota, a quién se le vence el apto médico y cómo evoluciona el grupo. RunTrack reúne todo eso en un panel y le da a cada runner su propio espacio para ver el plan y cargar sus resultados.
 
-- **Para el coach:** alta y baja de corredores, categorías, planificación de entrenamientos, control de asistencia, registro de pagos, seguimiento de deslinde y EMMAC, reportes filtrables y alertas automáticas.
-- **Para el runner:** plan según su categoría, registro de asistencia y resultados (distancia, tiempo, esfuerzo, molestias), entrenamientos libres, estado de su cuota y rachas de asistencia.
-- **Reglas automáticas:** la cuota pasa de *al día* a *por vencer* y *vencida*; tras 3 días de gracia el plan se bloquea solo. El EMMAC vence en el próximo cumpleaños y avisa 30 días antes.
+- **Para el coach:** alta y baja de corredores, categorías, planificación de entrenamientos, control de asistencia, registro de pagos, seguimiento de deslinde y EMMAC, reportes filtrables, comunicados por correo y una campanita con los mensajes que dejan los runners.
+- **Para el runner:** ingreso con Google, plan según su categoría, registro de asistencia y resultados (distancia, tiempo, esfuerzo, molestias), entrenamientos libres, estado de su cuota y racha semanal.
+- **Reglas automáticas:** la cuota pasa de *al día* a *por vencer* y *vencida*, y al día siguiente del vencimiento el plan se bloquea solo. El EMMAC vence en el próximo cumpleaños y avisa 30 días antes. La racha suma una semana cuando el runner carga al menos 2 de cada 3 entrenamientos.
 
-> **Demo:** la versión publicada corre 100 % en el navegador con datos ficticios. Entrá como coach con `coach` / `demo1234` o como runner con el DNI `30111222`.
+> **Demo:** la versión publicada corre 100 % en el navegador con datos ficticios. El botón de Google está simulado: entrá como coach (o con `coach` / `demo1234`) o como runner. Para probar el primer ingreso de un runner que todavía no vinculó Google, usá el DNI `28555444`.
 
 ## Capturas
 
@@ -80,24 +80,27 @@ Capturas del sistema en producción. Los DNI, el nombre de la coach y las fotos 
 
 | Módulo | Qué permite |
 |---|---|
-| Panel | KPIs (sesiones, km, ritmo, RPE, tasa de dolor) y series semanales o mensuales, filtrables por runner, categoría y fechas |
-| Corredores | Alta, edición, baja lógica, categoría, objetivo, rachas y cumpleaños próximos |
+| Panel | KPIs (sesiones, km, ritmo, RPE, tasa de dolor) con comparación contra el período anterior, períodos rápidos y gráficos, filtrables por runner y categoría |
+| Corredores | Alta, edición, baja lógica o eliminación segura, categoría, objetivo, ranking de rachas, cumpleaños del mes y estado de las cuentas |
 | Entrenamientos | Planificación con fecha, hora, lugar, categoría y notas; cancelación sin borrar historial |
-| Asistencia | Reporte por evento y por runner; las ausencias se infieren cuando el runner no registra nada |
+| Asistencia | Resumen de lo cargado por entrenamiento, por runner y por día de la semana (con el grupo o por su cuenta) |
 | Cuotas | Registro de pagos (1 a 12 meses), estado automático y bloqueo del plan |
 | Documentos | Deslinde (sin vencimiento) y EMMAC (vence en el cumpleaños) con alertas |
-| Reportes | Exportación a CSV de entrenamientos y asistencia |
+| Comunicados | Correos con formato a todos, a una categoría, a quienes deben la cuota o documentación, o a runners elegidos; historial de envíos |
+| Campanita | Mensajes y molestias que los runners dejan al cargar un entrenamiento |
+| Reportes | Listas paginadas y exportación a CSV de entrenamientos y asistencia |
 
 </details>
 
 <details>
 <summary><b>Rol Runner</b></summary>
 
-- Plan de entrenamientos de su categoría (ventana de ±15 días).
+- Ingreso con Google; la primera vez vincula su cuenta con el DNI.
+- Plan de entrenamientos de su categoría: próximos días, pendientes de carga y anteriores con filtros.
 - Registro de asistencia y resultados: distancia, tiempo, RPE de 1 a 5, molestias y notas.
 - Entrenamientos libres fuera del plan.
 - Estado de la cuota y de la documentación, con avisos antes del vencimiento.
-- Rachas de asistencia (actual y mejor histórica).
+- Racha semanal con protector mensual, hitos y detalle de la semana en curso.
 - Fecha de nacimiento y aceptación de términos en el primer ingreso.
 
 </details>
@@ -113,7 +116,7 @@ Capturas del sistema en producción. Los DNI, el nombre de la coach y las fotos 
 **Membresía**
 - Ciclo de 30 días desde el último pago.
 - *Por vencer* desde 5 días antes del vencimiento.
-- Período de gracia de 3 días; después, el plan se bloquea automáticamente.
+- Sin período de gracia: al día siguiente del vencimiento el plan se bloquea automáticamente (configurable con `Membership:GraceDays`).
 
 **Documentación**
 - Deslinde obligatorio, sin vencimiento.
@@ -208,14 +211,20 @@ erDiagram
 
 **Vigencia del EMMAC atada al cumpleaños.** El apto médico vence en el próximo cumpleaños del runner, no a los 365 días. La fecha se deriva de la entrega y la fecha de nacimiento, y por eso el sistema pide la fecha de nacimiento en el primer ingreso.
 
-**Rachas de asistencia.** `StreakService` recalcula la racha actual y la mejor histórica cada vez que cambia una asistencia, recorriendo los entrenamientos oficiales en orden. Es un dato que motiva al runner y que el coach usa para detectar abandonos.
+**Racha por semanas.** `WeeklyStreak` calcula la racha desde el historial, sin guardar estado aparte: una semana se cumple con al menos 2 de cada 3 entrenamientos oficiales (`ceil(2N/3)`), así todas las categorías suman igual. Se respeta el plazo de carga de 2 días y hay un protector por mes que evita cortar la racha por una semana floja. El coach ve un ranking con el porcentaje de asistencia de las últimas 8 semanas.
 
-**Autenticación con JWT y autorización por rol.** El coach ingresa con usuario y contraseña (hash BCrypt) y el runner con su DNI; ambos reciben un token firmado. El token del runner lleva su `runner_id`, de modo que los endpoints de "mis datos" nunca confían en un parámetro del cliente. Además:
+**Autenticación con Google, JWT y autorización por rol.** Coach y runners entran con Google (el coach también con usuario y contraseña, hash BCrypt). La primera vez, el runner ingresa su DNI y recibe un token que solo sirve para vincular su cuenta de Google; después entra siempre con Google. Todos reciben un token firmado. El token del runner lleva su `runner_id`, de modo que los endpoints de "mis datos" nunca confían en un parámetro del cliente. Además:
 - Toda la API exige autenticación por defecto (*fallback policy*); lo público se marca explícitamente.
 - Los endpoints del coach usan la política `CoachOnly`.
 - Cada request de un runner verifica que siga activo.
 - El login tiene *rate limiting* por IP para frenar intentos de fuerza bruta.
 - Los secretos (clave JWT, hash del coach, conexión) vienen de variables de entorno; la API no arranca si la clave JWT falta o es débil.
+
+**Comunicados por correo.** El coach escribe un mensaje con formato y vista previa y lo envía a todos, a una categoría, a quienes deben la cuota o tienen documentación pendiente, o a runners elegidos. El envío se procesa en segundo plano y queda un historial con el estado de cada destinatario.
+
+**Eliminar sin perder historial.** Solo se borra definitivamente lo que no tiene datos asociados (`DeleteGuard`); si un corredor o un entrenamiento ya tiene cargas, la API explica por qué y sugiere desactivarlo.
+
+**Pruebas automatizadas.** La CI corre pruebas de integración de la API (xUnit + `WebApplicationFactory`) sobre reglas de cuotas, rachas, cuentas, reportes y separación de roles; valida las migraciones contra SQL Server y recorre la app en un navegador real con Playwright.
 
 **Demo sin backend.** Para mostrar el proyecto sin exponer datos de los corredores, el frontend tiene un modo demo (`VITE_DEMO_MODE=true`) que reemplaza las llamadas HTTP por una API simulada en el navegador ([`src/demo/mockApi.ts`](RunTrack.Front/runtrack-frontend/src/demo/mockApi.ts)). Replica las reglas de negocio principales sobre datos ficticios y se publica automáticamente en GitHub Pages en cada push.
 
@@ -247,6 +256,8 @@ En producción, la configuración va en variables de entorno:
 | `CoachAuth__Username` | Usuario del coach |
 | `CoachAuth__PasswordHash` | Hash BCrypt de la contraseña del coach |
 | `Cors__AllowedOrigins__0` | URL del frontend |
+| `Accounts__GoogleClientId` | ID de cliente OAuth de Google (vacío = sin Google) |
+| `Email__FromAddress`, `Email__Smtp__*` | Envío de códigos y comunicados por correo |
 
 ### Frontend
 
@@ -265,7 +276,7 @@ Para usarlo sin backend, poné `VITE_DEMO_MODE=true` en `.env`.
 RunTrack.Api/                 API ASP.NET Core 8
 ├── Auth/                     Opciones de login, claims y rate limiting
 ├── Controllers/              Endpoints REST por módulo
-├── Services/                 JWT, rachas y políticas de negocio
+├── Services/                 JWT, cuentas, correos, rachas y reglas de negocio
 ├── Domain/Entities/          Entidades de dominio
 ├── Data/                     DbContext y configuración de EF Core
 └── Migrations/               Migraciones de base de datos
@@ -274,7 +285,9 @@ RunTrack.Front/runtrack-frontend/
 ├── src/components/           Layout, guards de ruta y modales
 ├── src/services/api.ts       Cliente HTTP y sesión
 └── src/demo/                 API simulada para la demo
-database/schema.sql           Script SQL generado desde las migraciones
+tests/RunTrack.Api.Tests/     Pruebas de integración de la API (xUnit)
+e2e/                          Prueba de punta a punta con Playwright
+database/                     Script SQL del esquema y migraciones manuales
 docs/screenshots/             Capturas del sistema (datos sensibles desenfocados)
 tools/                        Generador de la galería y los videos ficticios de la landing
 .github/workflows/            CI y publicación de la demo

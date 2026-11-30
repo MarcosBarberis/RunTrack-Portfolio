@@ -1,7 +1,12 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
-import { apiClient, setSession, clearSession } from "../services/api";
+import { useQueryClient } from "@tanstack/react-query";
+import { apiClient, setSession, clearSession, startRunnerSession, type LoginResponse } from "../services/api";
+import AuthCard, { Field, inputClass, linkButtonClass, primaryButtonClass } from "../components/AuthCard";
+import PasswordInput from "../components/account/PasswordInput";
+import QuickSignIn from "../components/QuickSignIn";
+import { OrDivider } from "../components/GoogleSignInButton";
 
 export default function CoachLogin() {
   const [username, setUsername] = useState("");
@@ -9,36 +14,37 @@ export default function CoachLogin() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const nav = useNavigate();
+  const qc = useQueryClient();
+
+  async function finish(res: LoginResponse) {
+    if (!res.token) throw new Error("El servidor no emitió un token.");
+    qc.removeQueries({ queryKey: ["account-me"], exact: false });
+    if (res.role === "Runner") {
+      // Un runner usó el ingreso del coach con Google: lo llevamos a su plan.
+      await startRunnerSession(res.token);
+      nav("/runner/plan", { replace: true });
+      return;
+    }
+    setSession(res.token, "coach");
+    toast.success("Bienvenido coach");
+    nav("/coach", { replace: true });
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (loading) return;
 
-    const u = (username ?? "").trim();
-    const p = password ?? "";
-
-    if (!u) {
-      setErrorMsg("Ingresá tu usuario");
-      return;
-    }
-    if (!p) {
-      setErrorMsg("Ingresá tu contraseña");
-      return;
-    }
+    const u = username.trim();
+    if (!u) return setErrorMsg("Ingresá tu usuario o correo");
+    if (!password) return setErrorMsg("Ingresá tu contraseña");
 
     setErrorMsg(null);
     setLoading(true);
-
     try {
-      // Antes de loguear como coach, limpiamos cualquier sesión anterior
       clearSession();
-
-      const res = await apiClient.coachLogin(u, p);
-      setSession(res.token, "coach");
-
-      toast.success("Bienvenido coach");
-      nav("/coach", { replace: true });
+      await finish(await apiClient.coachLogin(u, password));
     } catch {
+      clearSession();
       setErrorMsg("Usuario o contraseña incorrectos");
       toast.error("Usuario o contraseña incorrectos");
     } finally {
@@ -47,58 +53,52 @@ export default function CoachLogin() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950">
-      <div className="w-full max-w-sm rounded-3xl border border-slate-800 bg-slate-900/90 backdrop-blur p-8">
+    <AuthCard
+      title="Coach"
+      subtitle="Ingresá con Google o con tu usuario y contraseña"
+      footer={
+        <button onClick={() => nav("/login", { replace: true })} className={linkButtonClass} type="button">
+          ← Volver
+        </button>
+      }
+    >
+      <QuickSignIn variant="coach" />
+      <OrDivider />
+
+      <form onSubmit={submit} className="space-y-3">
+        <Field label="Usuario o correo">
+          <input
+            id="coach-username"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            placeholder="Usuario o correo"
+            autoComplete="username"
+            autoCapitalize="none"
+            className={inputClass}
+          />
+        </Field>
+        <Field label="Contraseña">
+          <PasswordInput
+            id="coach-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="••••••••"
+            autoComplete="current-password"
+            className={inputClass}
+          />
+        </Field>
+
+        {errorMsg && <div className="text-red-300 text-sm">{errorMsg}</div>}
+
+        <button type="submit" disabled={loading} className={primaryButtonClass}>
+          {loading ? "Validando…" : "Entrar"}
+        </button>
         <div className="text-center">
-          <h1 className="text-3xl font-bold text-white">Coach</h1>
-          <p className="mt-2 text-slate-400 text-sm">Ingresá tu usuario y contraseña</p>
-        </div>
-
-        <form onSubmit={submit} className="mt-8 space-y-3">
-          <div>
-            <label className="block text-sm text-slate-300 mb-1">Usuario</label>
-            <input
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="Ej: admin"
-              autoComplete="username"
-              className="w-full px-4 py-3 bg-slate-800 border border-slate-700 rounded-xl text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm text-slate-300 mb-1">Contraseña</label>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              autoComplete="current-password"
-              className="w-full px-4 py-3 bg-slate-800 border border-slate-700 rounded-xl text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
-            />
-          </div>
-
-          {errorMsg && <div className="text-red-300 text-sm">{errorMsg}</div>}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full px-4 py-3 rounded-xl bg-primary-600 hover:bg-primary-500 text-white font-semibold disabled:opacity-60 transition"
-          >
-            {loading ? "Validando…" : "Entrar"}
-          </button>
-        </form>
-
-        <div className="mt-8 pt-4 border-t border-slate-800 text-center">
-          <button
-            onClick={() => nav("/login", { replace: true })}
-            className="text-sm text-slate-400 hover:text-slate-200 transition"
-            type="button"
-          >
-            ← Volver
+          <button type="button" onClick={() => nav("/recuperar-contrasena")} className={linkButtonClass}>
+            Olvidé mi contraseña
           </button>
         </div>
-      </div>
-    </div>
+      </form>
+    </AuthCard>
   );
 }

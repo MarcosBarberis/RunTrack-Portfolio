@@ -5,7 +5,9 @@ using RunTrack.Api.Auth;
 using RunTrack.Api.Contracts;
 using RunTrack.Api.Data;
 using RunTrack.Api.Domain.Entities;
+using Microsoft.Extensions.Options;
 using RunTrack.Api.Models;
+using RunTrack.Api.Services;
 using System.Net;
 
 namespace RunTrack.Api.Controllers
@@ -15,10 +17,12 @@ namespace RunTrack.Api.Controllers
     public class RunnersController : ControllerBase
     {
         private readonly RunTrackDbContext _context;
+        private readonly MembershipOptions _membership;
 
-        public RunnersController(RunTrackDbContext context)
+        public RunnersController(RunTrackDbContext context, IOptions<MembershipOptions> membership)
         {
             _context = context;
+            _membership = membership.Value;
         }
 
         private static DateTime BuildBirthdayForYear(int year, int month, int day)
@@ -73,24 +77,32 @@ namespace RunTrack.Api.Controllers
         }
 
         [HttpGet("top-streaks")]
-        public async Task<IActionResult> GetTopStreaks()
+        public async Task<IActionResult> GetTopStreaks([FromServices] StreakService streaks)
         {
             if (!User.IsCoach())
                 return Forbid();
 
-            var top = await _context.Runners
-                .AsNoTracking()
+            // Racha por semanas calculada al momento (no queda desactualizada si alguien deja de cargar)
+            var all = await streaks.ComputeManyAsync(r => r.IsActive);
+            var names = await _context.Runners.AsNoTracking()
                 .Where(r => r.IsActive)
-                .OrderByDescending(r => r.BestStreak)
-                .ThenBy(r => r.FullName)
-                .Select(r => new RunTrack.Api.Contracts.RunnerTopStreakDto
-                {
-                    RunnerId = r.Id,
-                    FullName = r.FullName,
-                    BestStreak = r.BestStreak
-                })
-                .Take(5)
+                .Select(r => new { r.Id, r.FullName })
                 .ToListAsync();
+
+            var top = names
+                .Where(n => all.ContainsKey(n.Id))
+                .Select(n => new RunTrack.Api.Contracts.RunnerTopStreakDto
+                {
+                    RunnerId = n.Id,
+                    FullName = n.FullName,
+                    CurrentStreak = all[n.Id].Current,
+                    BestStreak = all[n.Id].Best,
+                })
+                .OrderByDescending(r => r.CurrentStreak)
+                .ThenByDescending(r => r.BestStreak)
+                .ThenBy(r => r.FullName)
+                .Take(5)
+                .ToList();
 
             return Ok(top);
         }
@@ -192,6 +204,11 @@ namespace RunTrack.Api.Controllers
             var runner = await _context.Runners.FindAsync(id);
             if (runner is null) return NotFound();
 
+            // Solo se elimina definitivamente si no tiene historial; si no, se desactiva.
+            var problem = await DeleteGuard.RunnerAsync(_context, id);
+            if (problem is not null) return Conflict(problem);
+
+            await DeleteGuard.RemoveRunnerLeftoversAsync(_context, id);
             _context.Runners.Remove(runner);
             await _context.SaveChangesAsync();
 
@@ -233,7 +250,7 @@ namespace RunTrack.Api.Controllers
         }
 
         [HttpGet("by-dni/{dni}")]
-        [Authorize(Policy = "RunnerOnly")]
+        [Authorize(Policy = "CoachOnly")] // antes un runner podía consultar a cualquier otro por DNI
         public async Task<IActionResult> GetByDni(string dni)
         {
             var runner = await _context.Set<Runner>()
@@ -266,7 +283,6 @@ namespace RunTrack.Api.Controllers
             if (months < 1) months = 1;
             if (months > 12) months = 12;
             if (runner.BillingCycleDays <= 0) runner.BillingCycleDays = 30;
-            if (runner.GraceDays <= 0) runner.GraceDays = 3;
 
             runner.LastPaymentDate = paidAt.AddDays(runner.BillingCycleDays * (months - 1));
 
@@ -278,7 +294,7 @@ namespace RunTrack.Api.Controllers
         [Authorize(Policy = "CoachOnly")]
         public async Task<ActionResult<List<RunnerBillingDto>>> GetBilling()
         {
-            var today = DateTime.Today;
+            var today = LocalClock.Today.ToDateTime(TimeOnly.MinValue);
 
             var runners = await _context.Runners
                 .AsNoTracking()
@@ -291,45 +307,23 @@ namespace RunTrack.Api.Controllers
                     r.Dni,
                     r.LastPaymentDate,
                     r.BillingCycleDays,
-                    r.GraceDays
                 })
                 .ToListAsync();
 
             var result = runners.Select(r =>
             {
-                DateTime? dueDate = null;
-                DateTime? hardBlockDate = null;
-                FeeStatus status;
-
-                if (r.LastPaymentDate is null)
-                {
-                    status = FeeStatus.NotPaidYet;
-                }
-                else
-                {
-                    dueDate = r.LastPaymentDate.Value.Date.AddDays(r.BillingCycleDays);
-                    hardBlockDate = dueDate.Value.AddDays(r.GraceDays);
-
-                    var dueSoonFrom = dueDate.Value.AddDays(-5);
-                    if (today < dueDate.Value)
-                        status = today >= dueSoonFrom ? FeeStatus.DueSoon : FeeStatus.UpToDate;
-                    else
-                        status = FeeStatus.Overdue;
-                }
-
-                var planVisible = r.LastPaymentDate is not null &&
-                                  hardBlockDate is not null &&
-                                  today <= hardBlockDate.Value.Date;
+                var fee = MembershipRules.Fee(r.LastPaymentDate, r.BillingCycleDays, today, _membership);
                 return new RunnerBillingDto
                 {
                     Id = r.Id,
                     FullName = r.FullName,
                     Dni = r.Dni,
-                    FeeStatus = status,
+                    FeeStatus = fee.Status,
                     LastPaymentDate = r.LastPaymentDate?.Date,
-                    DueDate = dueDate?.Date,
-                    HardBlockDate = hardBlockDate?.Date,
-                    PlanVisible = planVisible
+                    DueDate = fee.DueDate,
+                    HardBlockDate = fee.BlockFrom,
+                    PlanVisible = fee.PlanVisible,
+                    DaysToDue = fee.DaysToDue,
                 };
             }).ToList();
 

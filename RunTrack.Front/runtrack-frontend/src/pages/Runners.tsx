@@ -7,6 +7,10 @@ import { apiClient, Category } from '../services/api';
 import { Runner } from '../types';
 import Card from '../components/Card';
 import Loading from '../components/Loading';
+import Pagination, { usePaged } from '../components/Pagination';
+import AccountsSummaryCard from '../components/AccountsSummaryCard';
+import DeleteButton from '../components/DeleteButton';
+import BirthdaysCard, { BirthdayList, birthdaysOfMonth, monthName } from '../components/BirthdaysCard';
 
 function birthdayDiffDays(birthDateIso?: string | null) {
   if (!birthDateIso) return null;
@@ -86,7 +90,10 @@ export default function Runners() {
   const createMut = useMutation({
     mutationFn: (dto: RunnerFormDto) => apiClient.createRunner(dto),
     onSuccess: async () => {
-      toast.success('Runner creado');
+      toast.success(
+        'Runner creado. La primera vez entra desde "Todavía no vinculé mi Google" con su DNI y vincula su cuenta.',
+        { duration: 8000 }
+      );
       closeModal();
       await qc.invalidateQueries({ queryKey: ['runners'] });
     },
@@ -212,24 +219,26 @@ export default function Runners() {
     });
   }, [runners, searchTerm, categoryFilter, statusFilter]);
 
-  // ✅ Alerts (sin filtros) para banner + modal
-  const birthdayAlerts = useMemo(() => {
-    const list = runners ?? [];
-    return list
-      .map((r) => ({ r, diff: birthdayDiffDays(r.birthDate) }))
-      .filter((x) => x.diff !== null && x.diff >= 0 && x.diff <= 30);
-  }, [runners]);
+  const paged = usePaged(filteredRunners, [searchTerm, categoryFilter, statusFilter]);
 
-  // ✅ Mostrar modal 1 vez por sesión si hay alertas
+  // Cumpleaños del mes actual (sin filtros) para la ventana al entrar
+  const now = new Date();
+  const monthBirthdays = useMemo(
+    () => birthdaysOfMonth(runners ?? [], now.getFullYear(), now.getMonth()),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [runners]
+  );
+  const upcomingThisMonth = monthBirthdays.filter((b) => !b.isPast).length;
+
+  // Ventana una vez por sesión si quedan cumpleaños este mes
   useEffect(() => {
-    if (birthdayAlerts.length === 0) return;
-
-    const key = 'coach_birthdays_modal_shown';
+    if (upcomingThisMonth === 0) return;
+    const key = 'coach_birthdays_month_shown';
     if (!sessionStorage.getItem(key)) {
       setShowBirthdayModal(true);
       sessionStorage.setItem(key, '1');
     }
-  }, [birthdayAlerts]);
+  }, [upcomingThisMonth]);
 
   if (isLoading) {
     return (
@@ -244,37 +253,16 @@ export default function Runners() {
   return (
     <div className="space-y-6 animate-fadeIn">
       {/* ✅ MODAL (dentro del return) */}
-      {showBirthdayModal && birthdayAlerts.length > 0 && (
+      {showBirthdayModal && monthBirthdays.length > 0 && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="w-full max-w-md rounded-2xl border border-emerald-700/40 bg-slate-900 p-6 shadow-xl">
-            <h2 className="text-xl font-bold text-white">🎉 Cumpleaños</h2>
-            <p className="mt-1 text-slate-300 text-sm">
-              Tenés corredores con cumpleaños próximos en los próximos 30 días.
+            <h2 className="text-xl font-bold text-white">🎉 Cumpleaños de {monthName(now.getMonth())}</h2>
+            <p className="mt-1 mb-4 text-slate-300 text-sm">
+              {upcomingThisMonth === 1 ? 'Queda 1 cumpleaños este mes.' : `Quedan ${upcomingThisMonth} cumpleaños este mes.`}
             </p>
-
-            <ul className="mt-4 space-y-2">
-              {birthdayAlerts.map(({ r, diff }) => (
-                <li
-                  key={r.id}
-                  className="flex items-center justify-between rounded-xl border border-slate-700 bg-slate-800/60 px-3 py-2"
-                >
-                  <div>
-                    <div className="text-white font-semibold">{r.fullName}</div>
-                    <div className="text-slate-400 text-xs">{r.categoryName ?? '-'}</div>
-                  </div>
-
-                  <span
-                    className={
-                      diff === 0
-                        ? 'px-2 py-1 rounded-lg bg-emerald-700 text-white text-xs font-semibold'
-                        : 'px-2 py-1 rounded-lg bg-sky-700 text-white text-xs font-semibold'
-                    }
-                  >
-                    {diff === 0 ? '🎂 Hoy' : diff === 1 ? '🎉 Mañana' : `🎉 En ${diff}d`}
-                  </span>
-                </li>
-              ))}
-            </ul>
+            <div className="max-h-[60vh] overflow-y-auto">
+              <BirthdayList rows={monthBirthdays} month={now.getMonth()} />
+            </div>
 
             <button
               onClick={() => setShowBirthdayModal(false)}
@@ -304,6 +292,8 @@ export default function Runners() {
           Nuevo runner
         </button>
       </div>
+
+      <AccountsSummaryCard />
 
       {/* Filters */}
       <Card>
@@ -350,22 +340,8 @@ export default function Runners() {
         </div>
       </Card>
 
-      {/* ✅ Banner Cumpleaños (Hoy / próximos 30 días) */}
-      {birthdayAlerts.length > 0 && (
-        <div className="mb-4 rounded-2xl border border-emerald-700/40 bg-emerald-900/20 p-4">
-          <div className="text-white font-semibold">🎉 Cumpleaños</div>
-          <ul className="mt-2 text-slate-200 text-sm space-y-1">
-            {birthdayAlerts.map(({ r, diff }) => (
-              <li key={r.id}>
-                {diff === 0 ? '🎂 Hoy' : diff === 1 ? '🎉 Mañana' : `🎉 En ${diff} días`}:{' '}
-                <span className="font-semibold">{r.fullName}</span>
-                {' · '}
-                <span className="text-slate-300">{r.categoryName ?? '-'}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      {/* Cumpleaños agrupados por mes */}
+      <BirthdaysCard runners={runners ?? []} />
 
       {/* Table */}
       <Card gradient>
@@ -373,70 +349,70 @@ export default function Runners() {
           <table className="min-w-full divide-y divide-slate-700">
             <thead>
               <tr>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   Nombre
                 </th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   DNI
                 </th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   Edad
                 </th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   Categoría
                 </th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   Objetivo
                 </th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   Cumple
                 </th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   Estado
                 </th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   Mejor Racha
                 </th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   Acciones
                 </th>
               </tr>
             </thead>
 
             <tbody className="divide-y divide-slate-700/50">
-              {filteredRunners.map((runner) => {
+              {paged.pageItems.map((runner) => {
 
                 return (
                   <tr key={runner.id} className="hover:bg-slate-700/30 transition-colors">
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td className="px-4 py-4 whitespace-nowrap">
                       <div className="text-sm font-medium text-white">{runner.fullName}</div>
                     </td>
 
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td className="px-4 py-4 whitespace-nowrap">
                       <div className="text-sm text-slate-300">{runner.dni ?? '-'}</div>
                     </td>
 
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td className="px-4 py-4 whitespace-nowrap">
                       <div className="text-sm text-slate-300">{runner.age ?? '-'}</div>
                     </td>
 
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td className="px-4 py-4 whitespace-nowrap">
   			<span className="px-3 py-1 inline-flex text-xs leading-5 font-semibold rounded-full bg-primary-500/20 text-primary-400 border border-primary-500/30">
    			 {runner.categoryName ?? '-'}
   			</span>
 		   </td>
 
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td className="px-4 py-4 whitespace-nowrap">
                       <div className="text-sm text-slate-300">{runner.goal ?? '-'}</div>
                     </td>
 
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td className="px-4 py-4 whitespace-nowrap">
                       <span className="text-slate-300 text-sm font-medium">
                         {formatBirthdayDate(runner.birthDate)}
                       </span>
                     </td>
 
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td className="px-4 py-4 whitespace-nowrap">
                       {runner.isActive ? (
                         <span className="px-3 py-1 inline-flex text-xs font-semibold rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                           Activo
@@ -448,17 +424,17 @@ export default function Runners() {
                       )}
                     </td>
 
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td className="px-4 py-4 whitespace-nowrap">
                       <div className="text-sm font-semibold">
                         {runner.bestStreak && runner.bestStreak > 0 ? (
-                          <span className="text-amber-400">🔥 {runner.bestStreak}</span>
+                          <span className="text-amber-400">🔥 {runner.bestStreak} <span className="font-normal text-slate-400">sem.</span></span>
                         ) : (
                           <span className="text-slate-400">—</span>
                         )}
                       </div>
                     </td>
 
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td className="px-4 py-4 whitespace-nowrap">
                       <div className="flex gap-2">
                         <button
                           onClick={() => openEdit(runner)}
@@ -467,7 +443,7 @@ export default function Runners() {
                           type="button"
                         >
                           <Pencil className="w-4 h-4" />
-                          Editar
+                          <span className="hidden 2xl:inline">Editar</span>
                         </button>
 
                         <button
@@ -477,8 +453,16 @@ export default function Runners() {
                           type="button"
                         >
                           <Power className="w-4 h-4" />
-                          {runner.isActive ? 'Desactivar' : 'Activar'}
+<span className="hidden 2xl:inline">{runner.isActive ? 'Desactivar' : 'Activar'}</span>
                         </button>
+
+                        <DeleteButton
+                          compact
+                          what="el corredor"
+                          name={runner.fullName}
+                          onDelete={() => apiClient.deleteRunner(runner.id)}
+                          onDeleted={() => qc.invalidateQueries({ queryKey: ['runners'] })}
+                        />
                       </div>
                     </td>
                   </tr>
@@ -488,9 +472,7 @@ export default function Runners() {
           </table>
         </div>
 
-        <div className="mt-4 text-sm text-slate-400">
-          Mostrando {filteredRunners.length} de {runners?.length || 0} runners
-        </div>
+        <Pagination page={paged.page} total={paged.total} onChange={paged.setPage} noun="runners" />
       </Card>
 
       {/* Modal Alta/Edición */}

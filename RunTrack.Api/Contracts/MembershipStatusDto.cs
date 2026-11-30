@@ -20,8 +20,11 @@ public class MyMembershipStatusDto
     public FeeStatus FeeStatus { get; set; }
     public DateTime? LastPaymentDate { get; set; }
     public DateTime? DueDate { get; set; }
+    /// <summary>Primer día en que el plan queda bloqueado.</summary>
     public DateTime? HardBlockDate { get; set; }
     public bool PlanVisible { get; set; }
+    /// <summary>Días que faltan para el vencimiento (0 = vence hoy, negativo = vencida).</summary>
+    public int? DaysToDue { get; set; }
 
     public DocStatus WaiverStatus { get; set; }
 

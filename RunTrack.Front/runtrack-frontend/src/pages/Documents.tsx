@@ -5,6 +5,7 @@ import { Search, FileText } from "lucide-react";
 
 import Card from "../components/Card";
 import Loading from "../components/Loading";
+import Pagination, { usePaged } from "../components/Pagination";
 import { apiClient, RunnerDocumentsRow } from "../services/api";
 import { getEmacStatus, formatDateAR } from "../utils/helpers";
 
@@ -79,6 +80,8 @@ export default function Documents() {
       return matchSearch && matchFilter;
     });
   }, [q.data, search, filter]);
+
+  const paged = usePaged(rows, [search, filter]);
 
   function openModal(r: RunnerDocumentsRow) {
     setSelected(r);
@@ -156,7 +159,7 @@ export default function Documents() {
             </thead>
 
             <tbody className="divide-y divide-slate-700/50">
-              {rows.map((r) => {
+              {paged.pageItems.map((r) => {
                 const waiverPending = !r.waiverDeliveredAt;
 
                 return (
@@ -237,6 +240,7 @@ export default function Documents() {
             </tbody>
           </table>
         </div>
+        <Pagination page={paged.page} total={paged.total} onChange={paged.setPage} noun="runners" />
       </Card>
 
       {/* Modal editar */}

@@ -1,271 +1,315 @@
-import { useState, useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { apiClient } from '../services/api';
-import { formatDate, formatDateISO, exportToCSV } from '../utils/helpers';
-import Card from '../components/Card';
-import Loading from '../components/Loading';
-import { Calendar, Filter, Download, Users } from 'lucide-react';
+import { Fragment, useMemo, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { ChevronDown, ChevronRight, Download, Filter } from "lucide-react";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { apiClient, type AttendanceSummary } from "../services/api";
+import { exportToCSV } from "../utils/helpers";
+import { dayMonth, hourMinute, shortDay } from "../utils/runnerDates";
+import Loading from "../components/Loading";
+import PeriodFilter, { periodFor, type Period } from "../components/PeriodFilter";
+import Pagination, { usePaged } from "../components/Pagination";
 
-function translateStatus(status: string) {
-  switch (status) {
-    case 'Attended':
-    case 'Present':
-      return 'Asistió';
-    case 'NoShow':
-    case 'Ausente':
-      return 'Ausente';
-    case 'Solo':
-      return 'Solo';
-    default:
-      return status;
-  }
-}
+const WEEKDAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
+type Tab = "events" | "runners";
 
-function firstDayOfCurrentMonthISO() {
-  const today = new Date();
-  const first = new Date(today.getFullYear(), today.getMonth(), 1);
-  return formatDateISO(first);
-}
+const panel = "rounded-2xl border border-slate-700/50 bg-slate-800/40 p-5";
+const th = "px-3 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-400";
+const td = "px-3 py-3 whitespace-nowrap text-sm";
 
-export default function Attendance() {
-  const today = new Date();
-
-  // ✅ Default: primer día del mes actual → hoy
-  const [dateRange, setDateRange] = useState({
-    from: firstDayOfCurrentMonthISO(),
-    to: formatDateISO(today),
-  });
-
-  const [statusFilter, setStatusFilter] = useState('');
-
-  const [runnerFilter, setRunnerFilter] = useState('');
-
-  const { data: runners } = useQuery({
-    queryKey: ['runners'],
-    queryFn: () => apiClient.getRunners(),
-  });
-
-  const activeRunners = useMemo(() => {
-    return (runners ?? []).filter(r => r.isActive);
-  }, [runners]);
-
-  const { data: attendance, isLoading } = useQuery({
-    queryKey: ['attendance', dateRange, runnerFilter],
-    queryFn: () => apiClient.getAttendance({
-      from: dateRange.from,
-      to: dateRange.to,
-      runnerId: runnerFilter || undefined,
-    }),
-  });
-
-  const filteredAttendance = useMemo(() => {
-    if (!attendance) return [];
-    return attendance.filter((record: any) => {
-      const matchesStatus =
-        !statusFilter || record.statusText === statusFilter;
-      const matchesRunner =
-        !runnerFilter || record.runnerId == runnerFilter;
-      return matchesStatus && matchesRunner;
-    });
-  }, [attendance, statusFilter, runnerFilter]);
-
-  const stats = useMemo(() => {
-    if (!attendance) {
-      return { attended: 0, noShow: 0, solo: 0, total: 0 };
-    }
-
-    return {
-      attended: attendance.filter((a: any) => a.statusText === 'Attended' || a.statusText === 'Present').length,
-      noShow: attendance.filter((a: any) => a.statusText === 'NoShow' || a.statusText === 'Ausente').length,
-      solo: attendance.filter((a: any) => a.statusText === 'Solo').length,
-      total: attendance.length,
-    };
-  }, [attendance]);
-
-  const handleExport = () => {
-    const exportData = filteredAttendance.map((a: any) => ({
-      Fecha: formatDate(a.eventDate),
-      Corredor: a.runnerName,
-      Categoría: a.categoryName,
-      Evento: a.eventTitle,
-      Estado: translateStatus(a.statusText),
-    }));
-
-    exportToCSV(
-      exportData,
-      `asistencias-${dateRange.from}-a-${dateRange.to}.csv`
-    );
-  };
-
-  if (isLoading) return <Loading />;
-
+function Stat({ label, value, hint }: { label: string; value: string | number; hint?: string }) {
   return (
-    <div className="space-y-6 animate-fadeIn">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-4xl font-bold font-display bg-gradient-to-r from-primary-400 via-accent-500 to-highlight-400 bg-clip-text text-transparent">
-            Asistencias
-          </h1>
-          <p className="mt-2 text-slate-400 font-body">
-            Seguimiento de participación en entrenamientos
-          </p>
-        </div>
-
-        <button
-          onClick={handleExport}
-          className="flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-primary-500 to-accent-500 text-white rounded-xl font-semibold hover:shadow-lg hover:shadow-primary-500/50 transition-all duration-300"
-        >
-          <Download className="w-5 h-5" />
-          Exportar CSV
-        </button>
-      </div>
-
-      {/* Stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-        <Card className="bg-green-500/10 border-green-500/30">
-          <div className="text-sm text-green-400 font-semibold mb-1">Asistió</div>
-          <div className="text-3xl font-bold text-green-400">{stats.attended}</div>
-        </Card>
-
-        <Card className="bg-red-500/10 border-red-500/30">
-          <div className="text-sm text-red-400 font-semibold mb-1">Ausente</div>
-          <div className="text-3xl font-bold text-red-400">{stats.noShow}</div>
-        </Card>
-
-        <Card className="bg-yellow-500/10 border-yellow-500/30">
-          <div className="text-sm text-yellow-400 font-semibold mb-1">Solo</div>
-          <div className="text-3xl font-bold text-yellow-400">{stats.solo}</div>
-        </Card>
-
-        <Card className="bg-blue-500/10 border-blue-500/30">
-          <div className="text-sm text-blue-400 font-semibold mb-1">Total</div>
-          <div className="text-3xl font-bold text-blue-400">{stats.total}</div>
-        </Card>
-      </div>
-
-      {/* Filters */}
-      <Card>
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <div>
-            <label className="block text-sm font-medium text-slate-300 mb-2">Desde</label>
-            <div className="relative">
-              <Calendar className="absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400 w-5 h-5" />
-              <input
-                type="date"
-                value={dateRange.from}
-                onChange={(e) =>
-                  setDateRange({ ...dateRange, from: e.target.value })
-                }
-                className="w-full pl-10 pr-4 py-3 bg-slate-900/50 border border-slate-700 rounded-xl text-white"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-slate-300 mb-2">Hasta</label>
-            <div className="relative">
-              <Calendar className="absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400 w-5 h-5" />
-              <input
-                type="date"
-                value={dateRange.to}
-                onChange={(e) =>
-                  setDateRange({ ...dateRange, to: e.target.value })
-                }
-                className="w-full pl-10 pr-4 py-3 bg-slate-900/50 border border-slate-700 rounded-xl text-white"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-slate-300 mb-2">Estado</label>
-            <div className="relative">
-              <Filter className="absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400 w-5 h-5" />
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                className="w-full pl-10 pr-4 py-3 bg-slate-900/50 border border-slate-700 rounded-xl text-white appearance-none"
-              >
-                <option value="">Todos</option>
-                <option value="Attended">Asistió</option>
-                <option value="Ausente">Ausente</option>
-                <option value="Solo">Solo</option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-slate-300 mb-2">Corredor</label>
-            <div className="relative">
-              <Users className="absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400 w-5 h-5" />
-              <select
-                value={runnerFilter}
-                onChange={(e) => setRunnerFilter(e.target.value)}
-                className="w-full pl-10 pr-4 py-3 bg-slate-900/50 border border-slate-700 rounded-xl text-white appearance-none"
-              >
-                <option value="">Todos</option>
-                {activeRunners.map((runner) => (
-                  <option key={runner.id} value={runner.id.toString()}>
-                    {runner.fullName}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        </div>
-      </Card>
-
-      {/* Table */}
-      <Card gradient>
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-slate-700">
-            <thead>
-              <tr>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase">Fecha</th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase">Corredor</th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase">Evento</th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase">Categoría</th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase">Estado</th>
-              </tr>
-            </thead>
-
-            <tbody className="divide-y divide-slate-700/50">
-              {filteredAttendance.map((record: any) => (
-                <tr
-                  key={`${record.runnerId}-${record.eventTitle}-${record.eventDate}`}
-                  className="hover:bg-slate-700/30 transition-colors"
-                >
-                  <td className="px-6 py-4 text-sm text-primary-400 font-mono font-semibold">
-                    {formatDate(record.eventDate)}
-                  </td>
-
-                  <td className="px-6 py-4 text-sm text-white">
-                    {record.runnerName}
-                  </td>
-
-                  <td className="px-6 py-4 text-sm text-slate-300">
-                    {record.eventTitle}
-                  </td>
-
-                  <td className="px-6 py-4">
-                    <span className="px-3 py-1 text-xs font-semibold rounded-full bg-primary-500/20 text-primary-400 border border-primary-500/30">
-                      {record.categoryName}
-                    </span>
-                  </td>
-
-                  <td className="px-6 py-4 text-sm text-slate-300">
-                    {translateStatus(record.statusText)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        <div className="mt-4 text-sm text-slate-400">
-          Mostrando {filteredAttendance.length} registros
-        </div>
-      </Card>
+    <div className="rounded-2xl border border-slate-700/50 bg-slate-800/40 p-4">
+      <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">{label}</div>
+      <div className="mt-1 text-2xl font-bold text-white">{value}</div>
+      {hint && <div className="mt-0.5 text-xs text-slate-500">{hint}</div>}
     </div>
   );
 }
 
+function Mode({ withGroup }: { withGroup: boolean }) {
+  return withGroup ? (
+    <span className="rounded-md bg-emerald-900/60 px-2 py-0.5 text-xs font-semibold text-emerald-200">Con el grupo</span>
+  ) : (
+    <span className="rounded-md bg-sky-900/60 px-2 py-0.5 text-xs font-semibold text-sky-200">Solo</span>
+  );
+}
+
+const km = (v: number | null | undefined) => (v == null ? "—" : `${Number(v).toLocaleString("es-AR", { maximumFractionDigits: 1 })} km`);
+
+/**
+ * Asistencia del coach: resumen de lo que los runners cargaron. No marca "Ausente" a quien no
+ * cargó, porque muchos ven el plan sin cargarlo y eso no reflejaría la realidad.
+ */
+export default function Attendance() {
+  const [period, setPeriod] = useState<Period>(() => periodFor("month"));
+  const [categoryId, setCategoryId] = useState<number | "">("");
+  const [tab, setTab] = useState<Tab>("events");
+  const [open, setOpen] = useState<number | null>(null);
+
+  const categoriesQ = useQuery({ queryKey: ["categories"], queryFn: () => apiClient.getCategories() });
+  const validRange = !!period.from && !!period.to && period.from <= period.to;
+
+  const q = useQuery({
+    queryKey: ["attendance-summary", period.from, period.to, categoryId],
+    queryFn: () => apiClient.getAttendanceSummary({ from: period.from, to: period.to, categoryId }),
+    enabled: validRange,
+    placeholderData: keepPreviousData,
+  });
+  const data: AttendanceSummary | undefined = q.data;
+
+  const events = usePaged(data?.byEvent ?? [], [period.from, period.to, categoryId, tab]);
+  const runners = usePaged(data?.byRunner ?? [], [period.from, period.to, categoryId, tab]);
+
+  const weekday = useMemo(
+    () =>
+      (data?.byWeekday ?? []).map((d) => ({
+        day: WEEKDAYS[d.weekday],
+        promedio: d.events ? Math.round((d.loads / d.events) * 10) / 10 : 0,
+        entrenamientos: d.events,
+      })),
+    [data]
+  );
+
+  function exportCsv() {
+    if (!data) return;
+    const rows = data.byEvent.flatMap((e) =>
+      e.runners.map((r) => ({
+        Fecha: e.date,
+        Entrenamiento: e.title,
+        Categoría: e.categoryName,
+        Runner: r.runnerName,
+        Modalidad: r.withGroup ? "Con el grupo" : "Solo",
+        "Distancia (km)": r.distanceKm ?? "",
+        "Duración (min)": r.durationMin ?? "",
+        RPE: r.rpe ?? "",
+        Dolor: r.hadPain ? "Sí" : "No",
+      }))
+    );
+    exportToCSV(rows, `asistencia-${period.from}-a-${period.to}.csv`);
+  }
+
+  const t = data?.totals;
+  const groupPct = t && t.loads ? Math.round((t.withGroup / t.loads) * 100) : 0;
+
+  return (
+    <div className="space-y-6 animate-fadeIn">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="font-display text-4xl font-bold bg-gradient-to-r from-primary-400 via-accent-500 to-highlight-400 bg-clip-text text-transparent">
+            Asistencia
+          </h1>
+          <p className="mt-2 font-body text-slate-400">
+            Lo que cargaron los runners en cada entrenamiento.
+            {q.isFetching && !q.isLoading && <span className="ml-2 animate-pulse text-xs text-primary-400">Actualizando…</span>}
+          </p>
+        </div>
+        <button
+          onClick={exportCsv}
+          disabled={!data}
+          className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-primary-500 to-accent-500 px-5 py-3 font-semibold text-white transition hover:shadow-lg hover:shadow-primary-500/50 disabled:opacity-50"
+        >
+          <Download className="h-5 w-5" />
+          Exportar CSV
+        </button>
+      </div>
+
+      <div className={`${panel} space-y-4`}>
+        <PeriodFilter value={period} onChange={setPeriod} />
+        <div className="relative max-w-xs">
+          <Filter className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <select
+            value={categoryId}
+            onChange={(e) => setCategoryId(e.target.value ? Number(e.target.value) : "")}
+            className="w-full appearance-none rounded-xl border border-slate-700 bg-slate-900/50 py-2.5 pl-9 pr-4 text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary-500"
+          >
+            <option value="">Todas las categorías</option>
+            {(categoriesQ.data ?? []).map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        {!validRange && <p className="text-sm text-amber-300">Elegí un período válido.</p>}
+      </div>
+
+      {q.isLoading || !data ? (
+        q.isError ? <div className="text-red-300">No se pudo cargar la asistencia.</div> : <Loading />
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+            <Stat label="Entrenamientos" value={t!.events} hint={`${dayMonth(period.from)} al ${dayMonth(period.to)}`} />
+            <Stat label="Cargas" value={t!.loads} />
+            <Stat label="Runners que cargaron" value={t!.runners} />
+            <Stat label="Promedio por entrenamiento" value={t!.avgPerEvent.toLocaleString("es-AR")} hint="runners que lo cargaron" />
+            <Stat label="Con el grupo / solo" value={`${groupPct} % / ${t!.loads ? 100 - groupPct : 0} %`} hint={`${t!.withGroup} con el grupo · ${t!.solo} solos`} />
+          </div>
+
+          <div className={panel}>
+            <h3 className="font-display text-lg font-bold text-white">Qué días cargan más</h3>
+            <p className="mb-3 text-sm text-slate-400">Promedio de runners que cargaron cada entrenamiento, según el día de la semana.</p>
+            <div className="h-56">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={weekday}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#334155" vertical={false} />
+                  <XAxis dataKey="day" stroke="#94a3b8" tickLine={false} />
+                  <YAxis stroke="#94a3b8" allowDecimals={false} tickLine={false} width={30} />
+                  <Tooltip
+                    contentStyle={{ background: "#0f172a", border: "1px solid #334155", borderRadius: 12, color: "#e2e8f0" }}
+                    formatter={(v: number, _n, p) => [`${v} por entrenamiento (${p.payload.entrenamientos} entrenamientos)`, "Promedio"]}
+                  />
+                  <Bar dataKey="promedio" fill="#22c55e" radius={[8, 8, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          <div className={panel}>
+            <div className="mb-4 flex w-full max-w-sm gap-1 rounded-xl border border-slate-700 bg-slate-900/60 p-1" role="tablist">
+              {(["events", "runners"] as Tab[]).map((x) => (
+                <button
+                  key={x}
+                  role="tab"
+                  aria-selected={tab === x}
+                  type="button"
+                  onClick={() => {
+                    setTab(x);
+                    setOpen(null);
+                  }}
+                  className={`flex-1 rounded-lg py-2 text-sm font-semibold ${tab === x ? "bg-primary-600 text-white" : "text-slate-400 hover:text-white"}`}
+                >
+                  {x === "events" ? "Por entrenamiento" : "Por runner"}
+                </button>
+              ))}
+            </div>
+
+            <div className="overflow-x-auto">
+              {tab === "events" ? (
+                <table className="min-w-full divide-y divide-slate-700">
+                  <thead>
+                    <tr>
+                      <th className={th} />
+                      <th className={th}>Fecha</th>
+                      <th className={th}>Entrenamiento</th>
+                      <th className={th}>Categoría</th>
+                      <th className={th}>Cargaron</th>
+                      <th className={th}>Con el grupo / solo</th>
+                      <th className={th}>Km promedio</th>
+                      <th className={th}>Dolor</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-700/50">
+                    {events.pageItems.map((e) => (
+                      <Fragment key={e.eventId}>
+                        <tr
+                          className={`hover:bg-slate-700/20 ${e.loaded ? "cursor-pointer" : ""}`}
+                          onClick={() => e.loaded && setOpen(open === e.eventId ? null : e.eventId)}
+                        >
+                          <td className={`${td} w-8 text-slate-500`}>
+                            {e.loaded ? open === e.eventId ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" /> : null}
+                          </td>
+                          <td className={`${td} font-mono text-primary-400`}>
+                            {shortDay(e.date)} {hourMinute(e.time)}
+                          </td>
+                          <td className={`${td} text-white`}>{e.title}</td>
+                          <td className={`${td} text-slate-300`}>{e.categoryName}</td>
+                          <td className={`${td} font-bold text-white`}>{e.loaded}</td>
+                          <td className={`${td} text-slate-300`}>
+                            {e.withGroup} / {e.solo}
+                          </td>
+                          <td className={`${td} text-slate-300`}>{km(e.avgKm)}</td>
+                          <td className={td}>{e.pain ? <span className="font-semibold text-rose-300">{e.pain}</span> : <span className="text-slate-500">—</span>}</td>
+                        </tr>
+                        {open === e.eventId && (
+                          <tr>
+                            <td colSpan={8} className="bg-slate-900/50 px-4 py-3">
+                              <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                                {e.runners.map((r) => (
+                                  <div key={r.runnerId} className="flex items-center justify-between gap-2 rounded-xl border border-slate-700/60 px-3 py-2 text-sm">
+                                    <div className="min-w-0">
+                                      <div className="truncate font-medium text-white">{r.runnerName}</div>
+                                      <div className="text-xs text-slate-400">
+                                        {km(r.distanceKm)} · RPE {r.rpe ?? "—"}
+                                        {r.hadPain && <span className="ml-1 text-rose-300">· dolor</span>}
+                                      </div>
+                                    </div>
+                                    <Mode withGroup={r.withGroup} />
+                                  </div>
+                                ))}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <table className="min-w-full divide-y divide-slate-700">
+                  <thead>
+                    <tr>
+                      <th className={th} />
+                      <th className={th}>Runner</th>
+                      <th className={th}>Cargas</th>
+                      <th className={th}>Con el grupo / solo</th>
+                      <th className={th}>Km totales</th>
+                      <th className={th}>Dolor</th>
+                      <th className={th}>Última carga</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-700/50">
+                    {runners.pageItems.map((r) => (
+                      <Fragment key={r.runnerId}>
+                        <tr className="cursor-pointer hover:bg-slate-700/20" onClick={() => setOpen(open === r.runnerId ? null : r.runnerId)}>
+                          <td className={`${td} w-8 text-slate-500`}>
+                            {open === r.runnerId ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                          </td>
+                          <td className={td}>
+                            <div className="font-medium text-white">{r.runnerName}</div>
+                            <div className="text-xs text-slate-400">{r.categoryName}</div>
+                          </td>
+                          <td className={`${td} font-bold text-white`}>{r.loaded}</td>
+                          <td className={`${td} text-slate-300`}>
+                            {r.withGroup} / {r.solo}
+                          </td>
+                          <td className={`${td} text-slate-300`}>{km(r.totalKm)}</td>
+                          <td className={td}>{r.pain ? <span className="font-semibold text-rose-300">{r.pain}</span> : <span className="text-slate-500">—</span>}</td>
+                          <td className={`${td} text-slate-300`}>{shortDay(r.lastDate)}</td>
+                        </tr>
+                        {open === r.runnerId && (
+                          <tr>
+                            <td colSpan={7} className="bg-slate-900/50 px-4 py-3">
+                              <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                                {r.trainings.map((x) => (
+                                  <div key={x.eventId} className="flex items-center justify-between gap-2 rounded-xl border border-slate-700/60 px-3 py-2 text-sm">
+                                    <div className="min-w-0">
+                                      <div className="truncate font-medium text-white">{x.eventTitle}</div>
+                                      <div className="text-xs text-slate-400">
+                                        {shortDay(x.date)} · {km(x.distanceKm)}
+                                        {x.hadPain && <span className="ml-1 text-rose-300">· dolor</span>}
+                                      </div>
+                                    </div>
+                                    <Mode withGroup={x.withGroup} />
+                                  </div>
+                                ))}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            {tab === "events" ? (
+              <Pagination page={events.page} total={events.total} onChange={events.setPage} noun="entrenamientos" />
+            ) : (
+              <Pagination page={runners.page} total={runners.total} onChange={runners.setPage} noun="runners" />
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

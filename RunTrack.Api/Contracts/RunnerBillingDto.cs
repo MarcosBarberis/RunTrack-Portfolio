@@ -11,4 +11,5 @@ public class RunnerBillingDto
     public DateTime? DueDate { get; set; }
     public DateTime? HardBlockDate { get; set; }
     public bool PlanVisible { get; set; }
+    public int? DaysToDue { get; set; }
 }

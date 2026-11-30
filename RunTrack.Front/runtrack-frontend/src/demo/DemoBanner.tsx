@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { isDemoMode, DEMO_COACH, DEMO_RUNNER_DNI } from './mockApi';
+import { isDemoMode, DEMO_COACH, DEMO_RUNNER_NAME, DEMO_FIRST_TIME_DNI } from './mockApi';
 
-/** Aviso fijo que solo aparece en el modo demo, con las credenciales de prueba. */
+/** Aviso fijo que solo aparece en el modo demo, con los accesos de prueba. */
 export default function DemoBanner() {
   const [open, setOpen] = useState(true);
   if (!isDemoMode) return null;
@@ -24,13 +24,16 @@ export default function DemoBanner() {
         <span className="rounded-full bg-highlight-400/15 px-2 py-0.5 font-semibold uppercase tracking-wider text-highlight-300">
           Demo
         </span>
-        <span>Datos ficticios, guardados solo en esta pestaña.</span>
+        <span>Datos ficticios, guardados solo en esta pestaña. El botón de Google es simulado.</span>
         <span>
-          Coach: <code className="text-primary-300">{DEMO_COACH.username}</code> /{' '}
+          Coach: Google o <code className="text-primary-300">{DEMO_COACH.username}</code> /{' '}
           <code className="text-primary-300">{DEMO_COACH.password}</code>
         </span>
         <span>
-          Runner (DNI): <code className="text-primary-300">{DEMO_RUNNER_DNI}</code>
+          Runner: Google (entra como {DEMO_RUNNER_NAME})
+        </span>
+        <span>
+          Primera vez (vincular Google): DNI <code className="text-primary-300">{DEMO_FIRST_TIME_DNI}</code>
         </span>
         <button
           type="button"

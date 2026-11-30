@@ -1,9 +1,13 @@
 using Microsoft.EntityFrameworkCore;
 using RunTrack.Api.Data;
-using RunTrack.Api.Domain.Entities;
+using RunTrack.Api.Services.Streaks;
 
 namespace RunTrack.Api.Services
 {
+    /// <summary>
+    /// Carga los datos y calcula la racha por semanas (ver WeeklyStreak). Guarda el resultado en
+    /// Runner.CurrentStreak / BestStreak para las pantallas que solo muestran el número.
+    /// </summary>
     public sealed class StreakService
     {
         private readonly RunTrackDbContext _db;
@@ -15,170 +19,85 @@ namespace RunTrack.Api.Services
             _logger = logger;
         }
 
-        public async Task UpdateRunnerStreakAsync(int runnerId)
+        /// <summary>Compatibilidad: se llama al cargar un entrenamiento.</summary>
+        public Task RecalculateRunnerStreakAsync(int runnerId) => ComputeAsync(runnerId);
+
+        public async Task<WeeklyStreak.Result?> ComputeAsync(int runnerId)
         {
-            _logger.LogWarning("XXXXXXXX STREAK VERSION NUEVA XXXXXXXX");
-            _logger.LogInformation($"[STREAK] RunnerId={runnerId}");
-
-            var runner = await _db.Runners.FirstOrDefaultAsync(r => r.Id == runnerId);
-            if (runner is null)
-            {
-                _logger.LogError($"[STREAK] Runner {runnerId} no existe");
-                throw new InvalidOperationException($"Runner {runnerId} no existe.");
-            }
-
-            _logger.LogInformation($"[STREAK] Runner ANTES: CurrentStreak={runner.CurrentStreak}, BestStreak={runner.BestStreak}");
-
-            var today = DateOnly.FromDateTime(DateTime.UtcNow);
-            _logger.LogInformation($"[STREAK] Hoy (UTC): {today}");
-            _logger.LogInformation($"[STREAK] Runner CategoryId: {runner.CategoryId}");
-
-            // Cargar eventos oficiales de la categoría hasta hoy, ordenados cronológicamente
-            var officialEvents = await _db.TrainingEvents
-                .AsNoTracking()
-                .Where(e => e.IsActive)
-                .Where(e => e.Date <= today)
-                .Where(e => e.CategoryId == null || e.CategoryId == runner.CategoryId)
-                .OrderBy(e => e.Date)
-                .ThenBy(e => e.Time)
-                .ThenBy(e => e.Id)
-                .ToListAsync();
-
-            _logger.LogInformation(
-                "[STREAK DEBUG] Orden final eventos: {Eventos}",
-                string.Join(" | ",
-                    officialEvents.Select(x =>
-                        $"{x.Id}-{x.Date}")
-                )
-            );
-            _logger.LogInformation($"[STREAK V2] Eventos oficiales encontrados: {officialEvents.Count}");
-            if (officialEvents.Any())
-            {
-                _logger.LogInformation($"[STREAK V2] Fechas: {string.Join(", ", officialEvents.Select(e => e.Date))}");
-            }
-
-            // Cargar TrainingEventIds para los cuales el runner tiene WorkoutLog válido
-            var attendedEventIds = await _db.WorkoutLogs
-                .AsNoTracking()
-                .Where(w =>
-                    w.RunnerId == runnerId &&
-                    w.TrainingEventId != null &&
-                    !w.IsSelfRegistered)
-                .Select(w => w.TrainingEventId!.Value)
-                .Distinct()
-                .ToListAsync();
-            _logger.LogInformation($"[STREAK V2] Eventos asistidos: {attendedEventIds.Count}");
-            if (attendedEventIds.Any())
-            {
-                _logger.LogInformation($"[STREAK V2] EventIds asistidos: {string.Join(", ", attendedEventIds)}");
-            }
-
-            // Calcular CurrentStreak: recorrer eventos desde el más reciente hacia atrás
-            var currentStreak = CalculateCurrentStreakFromEvents(officialEvents, attendedEventIds);
-            _logger.LogInformation($"[STREAK V2] CurrentStreak calculado: {currentStreak}");
-
-            // Calcular BestStreak: recorrer cronológicamente y encontrar la mayor secuencia
-            var bestStreak = CalculateBestStreakFromEvents(officialEvents, attendedEventIds);
-            _logger.LogInformation($"[STREAK V2] BestStreak calculado: {bestStreak}");
-
-            runner.CurrentStreak = currentStreak;
-            runner.BestStreak = bestStreak;
-
-            _logger.LogInformation($"[STREAK] Runner DESPUÉS asignación: CurrentStreak={runner.CurrentStreak}, BestStreak={runner.BestStreak}");
-
-            var changeCount = await _db.SaveChangesAsync();
-            _logger.LogInformation($"[STREAK] SaveChangesAsync() retornó: {changeCount} cambios guardados");
-
-            var runnerAfter = await _db.Runners.FirstOrDefaultAsync(r => r.Id == runnerId);
-            if (runnerAfter is not null)
-            {
-                _logger.LogInformation($"[STREAK] Runner VERIFICACIÓN POST-SAVE: CurrentStreak={runnerAfter.CurrentStreak}, BestStreak={runnerAfter.BestStreak}");
-            }
+            var all = await ComputeManyAsync(r => r.Id == runnerId);
+            return all.TryGetValue(runnerId, out var res) ? res : null;
         }
 
-        public async Task RecalculateRunnerStreakAsync(int runnerId)
+        /// <summary>Racha de todos los runners que cumplen el filtro, con dos consultas en total.</summary>
+        public async Task<Dictionary<int, WeeklyStreak.Result>> ComputeManyAsync(
+            System.Linq.Expressions.Expression<Func<Domain.Entities.Runner, bool>> filter)
         {
-            _logger.LogInformation($"[STREAK AUTO] Recalculando racha RunnerId={runnerId}");
-            await UpdateRunnerStreakAsync(runnerId);
-            _logger.LogInformation($"[STREAK AUTO] Recalculo completado RunnerId={runnerId}");
+            var today = LocalClock.Today;
+            var weekEnd = WeeklyStreak.WeekStart(today).AddDays(6);
+
+            var runners = await _db.Runners.Where(filter).ToListAsync();
+            if (runners.Count == 0) return new();
+            var runnerIds = runners.Select(r => r.Id).ToList();
+
+            var events = await _db.TrainingEvents.AsNoTracking()
+                .Where(e => e.IsActive && e.Date <= weekEnd)
+                .Select(e => new { e.Id, e.Date, e.Time, e.Title, e.CategoryId })
+                .ToListAsync();
+
+            var done = await _db.WorkoutLogs.AsNoTracking()
+                .Where(w => runnerIds.Contains(w.RunnerId) && w.TrainingEventId != null && !w.IsSelfRegistered)
+                .Select(w => new { w.RunnerId, EventId = w.TrainingEventId!.Value })
+                .ToListAsync();
+            var doneByRunner = done.GroupBy(d => d.RunnerId)
+                .ToDictionary(g => g.Key, g => (IReadOnlySet<int>)g.Select(x => x.EventId).ToHashSet());
+
+            var eventById = events.ToDictionary(e => e.Id);
+            var result = new Dictionary<int, WeeklyStreak.Result>();
+            var changed = false;
+
+            foreach (var runner in runners)
+            {
+                var doneIds = doneByRunner.TryGetValue(runner.Id, out var d) ? d : new HashSet<int>();
+
+                // Entrenamientos que tuvo: los de su categoría (o generales) y los que cargó de
+                // otra categoría (por ejemplo, antes de un cambio de categoría).
+                var mine = events
+                    .Where(e => e.CategoryId == null || e.CategoryId == runner.CategoryId)
+                    .Select(e => e.Id)
+                    .Concat(doneIds.Where(eventById.ContainsKey))
+                    .Distinct()
+                    .Select(id => eventById[id])
+                    .Select(e => new WeeklyStreak.EventItem(e.Id, e.Date, e.Time, e.Title));
+
+                var res = WeeklyStreak.Compute(mine, doneIds, today);
+                result[runner.Id] = res;
+
+                if (runner.CurrentStreak != res.Current || runner.BestStreak != res.Best)
+                {
+                    runner.CurrentStreak = res.Current;
+                    runner.BestStreak = res.Best;
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                try { await _db.SaveChangesAsync(); }
+                catch (Exception ex) { _logger.LogWarning(ex, "No se pudo guardar la racha calculada."); }
+            }
+
+            return result;
         }
 
-        /// <summary>
-        /// Calcula la racha actual recorriendo los eventos oficiales desde el más reciente hacia atrás.
-        /// Se detiene al encontrar el primer evento oficial no asistido.
-        /// </summary>
-        private static int CalculateCurrentStreakFromEvents(
-            IReadOnlyCollection<TrainingEvent> officialEvents,
-            IReadOnlyCollection<int> attendedEventIds)
+        /// <summary>% de entrenamientos cargados en las últimas N semanas cerradas.</summary>
+        public static int? AttendancePercent(WeeklyStreak.Result r, int weeks = 8)
         {
-            if (!officialEvents.Any())
-            {
-                return 0;
-            }
-
-            var attended = attendedEventIds.ToHashSet();
-
-            var orderedEvents = officialEvents
-                .OrderBy(e => e.Date)
-                .ThenBy(e => e.Time)
-                .ThenBy(e => e.Id)
+            var closed = r.Weeks
+                .Where(w => w.Status is WeeklyStreak.WeekStatus.Met or WeeklyStreak.WeekStatus.Failed or WeeklyStreak.WeekStatus.Shielded)
+                .TakeLast(weeks)
                 .ToList();
-
-            var streak = 0;
-
-            for (var i = orderedEvents.Count - 1; i >= 0; i--)
-            {
-                if (attended.Contains(orderedEvents[i].Id))
-                {
-                    streak++;
-                }
-                else
-                {
-                    break;
-                }
-            }
-
-    return streak;
-}
-
-        /// <summary>
-        /// Calcula la mejor racha histórica recorriendo cronológicamente los eventos oficiales.
-        /// Encuentra la mayor secuencia consecutiva de eventos asistidos.
-        /// </summary>
-        private static int CalculateBestStreakFromEvents(
-            IReadOnlyCollection<TrainingEvent> officialEvents,
-            IReadOnlyCollection<int> attendedEventIds)
-        {
-            if (!officialEvents.Any())
-            {
-                return 0;
-            }
-
-            var attended = attendedEventIds.ToHashSet();
-
-            var orderedEvents = officialEvents
-                .OrderBy(e => e.Date)
-                .ThenBy(e => e.Time)
-                .ThenBy(e => e.Id)
-                .ToList();
-
-            var currentRun = 0;
-            var bestRun = 0;
-
-            foreach (var trainingEvent in orderedEvents)
-            {
-                if (attended.Contains(trainingEvent.Id))
-                {
-                    currentRun++;
-                    bestRun = Math.Max(bestRun, currentRun);
-                }
-                else
-                {
-                    currentRun = 0;
-                }
-            }
-
-            return bestRun;
+            var offered = closed.Sum(w => w.Offered);
+            return offered == 0 ? null : (int)Math.Round(100.0 * closed.Sum(w => Math.Min(w.Done, w.Offered)) / offered);
         }
     }
 }

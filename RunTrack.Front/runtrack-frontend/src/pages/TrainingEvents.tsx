@@ -2,8 +2,10 @@ import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { Plus, Filter, Search, Pencil, Power, Eye } from "lucide-react";
+import DeleteButton from "../components/DeleteButton";
 import Card from "../components/Card";
 import Loading from "../components/Loading";
+import Pagination, { usePaged } from "../components/Pagination";
 import { formatDateAR } from "../utils/helpers";
 import { apiClient } from "../services/api";
 
@@ -242,11 +244,13 @@ export default function TrainingEvents() {
     });
   }, [events, searchTerm, statusFilter]);
 
+  const paged = usePaged(filtered, [searchTerm, statusFilter, from, to]);
+
   if (isLoading) return <Loading />;
 
   return (
     <div className="space-y-6 animate-fadeIn">
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-4xl font-bold font-display bg-gradient-to-r from-primary-400 via-accent-500 to-highlight-400 bg-clip-text text-transparent">
             Eventos de entrenamiento
@@ -370,47 +374,47 @@ export default function TrainingEvents() {
           <table className="min-w-full divide-y divide-slate-700">
             <thead>
               <tr>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   Fecha
                 </th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   Hora
                 </th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   Título
                 </th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   Categoría
                 </th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   Lugar
                 </th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   Estado
                 </th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="px-4 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   Acciones
                 </th>
               </tr>
             </thead>
 
             <tbody className="divide-y divide-slate-700/50">
-              {filtered.map((ev) => {
+              {paged.pageItems.map((ev) => {
                 const isActive = ev.isActive !== false;
                 const isPast = ev.date < todayISO;
 
                 return (
                   <tr key={ev.id} className="hover:bg-slate-700/30 transition-colors">
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-200">{formatDateAR(ev.date)}</td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-200">{ev.time}</td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-white">{ev.title ?? "-"}</td>
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td className="px-4 py-4 whitespace-nowrap text-sm text-slate-200">{formatDateAR(ev.date)}</td>
+                    <td className="px-4 py-4 whitespace-nowrap text-sm text-slate-200">{ev.time?.slice(0, 5)}</td>
+                    <td className="px-4 py-4 whitespace-nowrap text-sm text-white">{ev.title ?? "-"}</td>
+                    <td className="px-4 py-4 whitespace-nowrap">
                       <span className="px-3 py-1 inline-flex text-xs leading-5 font-semibold rounded-full bg-primary-500/20 text-primary-300 border border-primary-500/30">
                         {ev.category?.name ?? "-"}
                       </span>
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-300">{ev.location ?? "-"}</td>
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td className="px-4 py-4 whitespace-nowrap text-sm text-slate-300">{ev.location ?? "-"}</td>
+                    <td className="px-4 py-4 whitespace-nowrap">
                       {isActive ? (
                         <span className="px-3 py-1 inline-flex text-xs font-semibold rounded-full bg-primary-500/15 text-primary-300 border border-primary-500/25">
                           Activo
@@ -422,7 +426,7 @@ export default function TrainingEvents() {
                       )}
                     </td>
 
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td className="px-4 py-4 whitespace-nowrap">
                       <div className="flex gap-2">
                         <button
                           onClick={() => openView(ev)}
@@ -431,7 +435,7 @@ export default function TrainingEvents() {
                           type="button"
                         >
                           <Eye className="w-4 h-4" />
-                          Ver
+                          <span className="hidden 2xl:inline">Ver</span>
                         </button>
 
                         {!isPast && (
@@ -442,7 +446,7 @@ export default function TrainingEvents() {
                             type="button"
                           >
                             <Pencil className="w-4 h-4" />
-                            Editar
+                            <span className="hidden 2xl:inline">Editar</span>
                           </button>
                         )}
 
@@ -454,13 +458,21 @@ export default function TrainingEvents() {
                             type="button"
                           >
                             <Power className="w-4 h-4" />
-                            {isActive ? "Cancelar" : "Reactivar"}
+<span className="hidden 2xl:inline">{isActive ? "Cancelar" : "Reactivar"}</span>
                           </button>
                         )}
 
                         {isPast && (
-                          <span className="px-3 py-2 text-xs text-slate-500">Pasado (solo lectura)</span>
+                          <span className="self-center whitespace-nowrap rounded-lg bg-slate-800 px-2 py-1 text-xs text-slate-400" title="Pasado: solo lectura">Pasado</span>
                         )}
+
+                        <DeleteButton
+                          compact
+                          what="el entrenamiento"
+                          name={ev.title ?? "Entrenamiento"}
+                          onDelete={() => apiClient.deleteTrainingEvent(ev.id)}
+                          onDeleted={() => qc.invalidateQueries({ queryKey: ["training-events"] })}
+                        />
                       </div>
                     </td>
                   </tr>
@@ -470,9 +482,7 @@ export default function TrainingEvents() {
           </table>
         </div>
 
-        <div className="mt-4 text-sm text-slate-400">
-          Mostrando {filtered.length} de {(events ?? []).length} eventos
-        </div>
+        <Pagination page={paged.page} total={paged.total} onChange={paged.setPage} noun="eventos" />
       </Card>
 
       {/* Modal Alta/Edición/Ver */}

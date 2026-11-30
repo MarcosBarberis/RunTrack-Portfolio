@@ -1,5 +1,6 @@
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Options;
 
 namespace RunTrack.Api.Auth
 {
@@ -16,14 +17,17 @@ namespace RunTrack.Api.Auth
             {
                 options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
                 options.AddPolicy(PolicyName, http =>
-                    RateLimitPartition.GetFixedWindowLimiter(
+                {
+                    var limit = http.RequestServices.GetRequiredService<IOptions<ApiKeyOptions>>().Value.LoginRateLimitPerMinute;
+                    return RateLimitPartition.GetFixedWindowLimiter(
                         partitionKey: http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
                         factory: _ => new FixedWindowRateLimiterOptions
                         {
-                            PermitLimit = 10,
+                            PermitLimit = Math.Max(1, limit),
                             Window = TimeSpan.FromMinutes(1),
                             QueueLimit = 0,
-                        }));
+                        });
+                });
             });
     }
 }

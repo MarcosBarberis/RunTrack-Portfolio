@@ -1,16 +1,11 @@
+import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
+import { warmUpApi } from "../services/api";
 
+/** Elegir perfil. En los dos se entra con Google; el coach además con usuario y contraseña. */
 export default function Login() {
   const nav = useNavigate();
-
-function loginAsCoach() {
-  nav("/coach-login", { replace: true });
-}
-
-function loginAsRunner() {
-  nav("/runner/login", { replace: true });
-}
-
+  useEffect(() => warmUpApi(), []);
 
   return (
     <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950">
@@ -24,15 +19,14 @@ function loginAsRunner() {
 
         <div className="mt-8 space-y-3">
           <button
-            onClick={loginAsCoach}
+            onClick={() => nav("/coach-login")}
             className="w-full px-4 py-3 rounded-xl bg-primary-600 hover:bg-primary-500 text-white font-semibold transition"
             type="button"
           >
             Ingresar como Coach
           </button>
-
           <button
-            onClick={loginAsRunner}
+            onClick={() => nav("/runner/login")}
             className="w-full px-4 py-3 rounded-xl border border-slate-700 hover:bg-slate-800 text-white font-semibold transition"
             type="button"
           >

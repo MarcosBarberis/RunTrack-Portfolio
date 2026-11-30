@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using RunTrack.Api.Contracts;
 using RunTrack.Api.Data;
@@ -141,7 +141,7 @@ namespace RunTrack.Api.Controllers
             var runnerId = User.GetRunnerId();
             if (runnerId is null) return Forbid();
 
-            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var today = LocalClock.Today;
             var decision = await _policy.CanUpsertTrainingData(trainingEventId, today);
             if (!decision.Allowed)
                 return StatusCode(decision.StatusCode, decision.Message);
@@ -180,7 +180,7 @@ namespace RunTrack.Api.Controllers
             }
 
             await _context.SaveChangesAsync();
-            await _streakService.UpdateRunnerStreakAsync(runnerId.Value);
+            await _streakService.RecalculateRunnerStreakAsync(runnerId.Value);
 
             return Ok(new
             {

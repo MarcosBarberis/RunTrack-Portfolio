@@ -5,9 +5,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 type Props = {
   onBack?: () => void;
   hideBack?: boolean;
+  hideAccount?: boolean;
 };
 
-function RunnerHeader({ onBack, hideBack }: Props) {
+function RunnerHeader({ onBack, hideBack, hideAccount }: Props) {
   const nav = useNavigate();
   const qc = useQueryClient();
   const dni = getRunnerUsername();
@@ -27,11 +28,13 @@ function RunnerHeader({ onBack, hideBack }: Props) {
 
     // Limpiar caché runner para evitar reutilizar datos de la sesión anterior
     qc.removeQueries({ queryKey: ['runner-me'], exact: false });
+    qc.removeQueries({ queryKey: ['my-streak'], exact: false });
     qc.removeQueries({ queryKey: ['my-training-events'], exact: false });
     qc.removeQueries({ queryKey: ['membership'], exact: false });
     qc.removeQueries({ queryKey: ['training-event'], exact: false });
     qc.removeQueries({ queryKey: ['my-attendance'], exact: false });
     qc.removeQueries({ queryKey: ['my-workout-log'], exact: false });
+    qc.removeQueries({ queryKey: ['account-me'], exact: false });
 
     nav('/runner/login', { replace: true });
   }
@@ -54,6 +57,16 @@ function RunnerHeader({ onBack, hideBack }: Props) {
         </div>
       </div>
 
+      <div className="flex items-center gap-2">
+      {!hideAccount && (
+        <button
+          onClick={() => nav('/runner/cuenta')}
+          className="rounded-xl border border-slate-700 bg-slate-900/50 px-3 py-2 text-sm font-semibold text-slate-100 hover:bg-slate-900 transition"
+          type="button"
+        >
+          Mi cuenta
+        </button>
+      )}
       <button
         onClick={logout}
         className="rounded-xl border border-red-500 bg-transparent px-3 py-2 text-sm font-semibold text-red-400 hover:bg-red-500/10 hover:text-red-300 transition"
@@ -61,6 +74,7 @@ function RunnerHeader({ onBack, hideBack }: Props) {
       >
         Cerrar sesión
       </button>
+      </div>
     </div>
   );
 }

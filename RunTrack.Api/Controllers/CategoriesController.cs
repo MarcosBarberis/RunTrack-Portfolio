@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using RunTrack.Api.Data;
 using RunTrack.Api.Contracts;
 using RunTrack.Api.Domain.Entities;
+using RunTrack.Api.Services;
 
 namespace RunTrack.Api.Controllers
 {
@@ -110,6 +111,22 @@ namespace RunTrack.Api.Controllers
             await _context.SaveChangesAsync();
 
             return Ok(new { entity.Id, entity.IsActive });
+        }
+
+        // DELETE /api/categories/{id}: solo si no tiene corredores, entrenamientos ni planes
+        [HttpDelete("{id:int}")]
+        [Authorize(Policy = "CoachOnly")]
+        public async Task<IActionResult> Delete(int id)
+        {
+            var entity = await _context.Categories.FindAsync(id);
+            if (entity is null) return NotFound();
+
+            var problem = await DeleteGuard.CategoryAsync(_context, id);
+            if (problem is not null) return Conflict(problem);
+
+            _context.Categories.Remove(entity);
+            await _context.SaveChangesAsync();
+            return NoContent();
         }
     }
 

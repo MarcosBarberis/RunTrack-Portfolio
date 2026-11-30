@@ -202,6 +202,11 @@ export default function Home() {
           <Linkedin className="w-4 h-4" />
           {creatorName}
         </a>
+        <div className="mt-2">
+          <a href={`${import.meta.env.BASE_URL}privacidad`} className="text-slate-500 hover:text-slate-300 transition">
+            Política de privacidad
+          </a>
+        </div>
       </footer>
     </div>
   );

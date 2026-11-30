@@ -1,5 +1,5 @@
 import { useMemo, useState, useEffect } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useIsFetching, useQuery } from '@tanstack/react-query';
 import { apiClient } from '../services/api';
 import KPICard from '../components/KPICard';
 import Card from '../components/Card';
@@ -9,6 +9,9 @@ import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend
 } from 'recharts';
 import { formatPace, formatDateAR } from '../utils/helpers';
+import StreakRanking from '../components/StreakRanking';
+import PeriodFilter, { periodFor, previousPeriod, type Period } from '../components/PeriodFilter';
+import PeriodInsights from '../components/dashboard/PeriodInsights';
 
 type GroupBy = 'week' | 'month';
 
@@ -22,15 +25,6 @@ function toISODate(d: Date) {
 function parseISODate(iso: string) {
   const [y, m, d] = iso.split('-').map(Number);
   return new Date(y, m - 1, d);
-}
-
-function defaultFromToThisMonth() {
-  const today = new Date();
-  const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
-  return {
-    from: toISODate(firstDay),
-    to: toISODate(today),
-  };
 }
 
 function addDays(iso: string, days: number) {
@@ -64,9 +58,10 @@ export default function Dashboard() {
   const [categoryId, setCategoryId] = useState<number | ''>('');
   const [groupBy, setGroupBy] = useState<GroupBy>('week');
 
-  const defaults = useMemo(() => defaultFromToThisMonth(), []);
-  const [from, setFrom] = useState<string>(defaults.from);
-  const [to, setTo] = useState<string>(defaults.to);
+  const [period, setPeriod] = useState<Period>(() => periodFor('month'));
+  const { from, to } = period;
+
+  const updating = useIsFetching({ predicate: (q) => ['analytics', 'reports'].includes(String(q.queryKey[0])) });
 
   // --- runners ---
   const { data: runners, isLoading: runnersLoading } = useQuery({
@@ -79,7 +74,7 @@ export default function Dashboard() {
   const [debouncedRunnerSearch, setDebouncedRunnerSearch] = useState('');
 
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedRunnerSearch(runnerSearch), 500);
+    const timer = setTimeout(() => setDebouncedRunnerSearch(runnerSearch), 250);
     return () => clearTimeout(timer);
   }, [runnerSearch]);
 
@@ -87,12 +82,10 @@ export default function Dashboard() {
     const txt = debouncedRunnerSearch.trim().toLowerCase();
     if (!txt) return null;
 
+    // Solo al elegir un nombre completo de la lista: mientras se escribe no cambia el filtro
+    // (antes, con "Ju" ya se elegía a "Juan" y el panel se recargaba a cada letra).
     const list = runners ?? [];
-    const exact = list.find(r => r.fullName.trim().toLowerCase() === txt);
-    if (exact) return exact;
-
-    const byContains = list.find(r => r.fullName.toLowerCase().includes(txt));
-    return byContains ?? null;
+    return list.find(r => r.fullName.trim().toLowerCase() === txt) ?? null;
   }, [debouncedRunnerSearch, runners]);
 
   const runnerId: number | null = selectedRunner?.id ?? null;
@@ -123,13 +116,24 @@ export default function Dashboard() {
   // --- KPIs serie ---
   const { data: kpisSeries, isLoading: kpisLoading } = useQuery({
     queryKey: ['analytics', 'kpi-series', filters],
+    placeholderData: keepPreviousData,
     queryFn: () => apiClient.getKpiSeries(filters),
     enabled: shouldFetchKpis,
   });
 
+  // --- Período anterior (para comparar los KPIs) ---
+  const prev = useMemo(() => previousPeriod(period), [period]);
+  const { data: prevSeries } = useQuery({
+    queryKey: ['analytics', 'kpi-series', 'prev', { ...filters, from: prev.from, to: prev.to }],
+    queryFn: () => apiClient.getKpiSeries({ ...filters, from: prev.from, to: prev.to }),
+    enabled: shouldFetchKpis,
+    placeholderData: keepPreviousData,
+  });
+
   // --- Comentarios ---
-  const { data: logsWithNotes, isLoading: notesLoading } = useQuery({
+  const { data: logsWithNotes } = useQuery({
     queryKey: ['reports', 'workout-logs-notes', { from, to, runnerId }],
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       if (!runnerId) return [];
       const logs = await apiClient.getWorkoutLogs({ from, to, runnerId: String(runnerId) });
@@ -139,8 +143,9 @@ export default function Dashboard() {
   });
 
   // ✅ Dolor real del período: calculado desde WorkoutLogs (evita “último entrenamiento”)
-  const { data: painStats, isLoading: painLoading } = useQuery({
+  const { data: painStats } = useQuery({
     queryKey: ['reports', 'workout-logs-pain', { from, to, runnerId, effectiveCategoryId }],
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       if (!from || !to) return { total: 0, pain: 0 };
 
@@ -169,12 +174,6 @@ export default function Dashboard() {
     enabled: !!from && !!to,
   });
 
-  // Top 5 streaks (coach dashboard) - only when no runner selected
-  const { data: topStreaks } = useQuery({
-    queryKey: ['runners', 'top-streaks'],
-    queryFn: () => apiClient.getTopStreaks(),
-    enabled: !runnerId,
-  });
 
   const painRatePeriodFromLogs = useMemo(() => {
     const total = painStats?.total ?? 0;
@@ -268,6 +267,24 @@ export default function Dashboard() {
     return { sessions, totalKm, avgPaceMinPerKm: avgPace, avgRpe };
   }, [filledSeries]);
 
+  // Mismos totales para el período anterior
+  const prevSummary = useMemo(() => {
+    const items = prevSeries ?? [];
+    const sessions = items.reduce((a: number, b: any) => a + (b.sessions ?? 0), 0);
+    const totalKm = items.reduce((a: number, b: any) => a + (b.totalKm ?? 0), 0);
+    const pace = totalKm > 0 ? items.reduce((a: number, b: any) => a + (b.avgPaceMinPerKm ?? 0) * (b.totalKm ?? 0), 0) / totalKm : 0;
+    const rpe = sessions > 0 ? items.reduce((a: number, b: any) => a + (b.avgRpe ?? 0) * (b.sessions ?? 0), 0) / sessions : 0;
+    return { sessions, totalKm, avgPaceMinPerKm: pace, avgRpe: rpe };
+  }, [prevSeries]);
+
+  /** Variación % contra el período anterior. `lowerIsBetter` para el ritmo. */
+  const trend = (cur: number, before: number, lowerIsBetter = false) => {
+    if (!before || !cur) return undefined;
+    const pct = Math.round(((cur - before) / before) * 100);
+    if (pct === 0) return undefined;
+    return { value: pct, positive: lowerIsBetter ? pct < 0 : pct > 0 };
+  };
+
   const chartData = useMemo(() => {
     return (filledSeries ?? []).map((kpi: any) => ({
       date: String(kpi.weekStart ?? ""),
@@ -278,8 +295,10 @@ export default function Dashboard() {
     }));
   }, [filledSeries]);
 
-  const loading = runnersLoading || categoriesLoading || kpisLoading || notesLoading || painLoading;
-  if (loading) return <Loading />;
+  // Solo la primera carga muestra la pantalla de espera. Al cambiar filtros se mantienen los
+  // datos anteriores en pantalla mientras llegan los nuevos (antes se desmontaba todo el panel).
+  const firstLoad = runnersLoading || categoriesLoading || (kpisLoading && !kpisSeries);
+  if (firstLoad) return <Loading />;
 
   return (
     <div className="space-y-8 animate-fadeIn">
@@ -289,11 +308,15 @@ export default function Dashboard() {
         </h1>
         <p className="mt-2 text-slate-400 font-body">
           Filtrá por corredor, categoría y período para ver el progreso.
+          {updating > 0 && <span className="ml-2 text-xs text-primary-400 animate-pulse">Actualizando…</span>}
         </p>
       </div>
 
-      <Card gradient>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-5">
+      <Card gradient className="hover:scale-100">
+        <div className="mb-4">
+          <PeriodFilter value={period} onChange={setPeriod} />
+        </div>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div>
             <label className="block text-sm text-slate-300 mb-1">Corredor</label>
 
@@ -313,8 +336,13 @@ export default function Dashboard() {
 
             {runnerSearch.trim() && !runnerId && (
               <p className="mt-1 text-xs text-slate-400">
-                No se encontró un corredor. Probá otro nombre.
+                Elegí un nombre de la lista.
               </p>
+            )}
+            {runnerId && (
+              <button type="button" onClick={() => setRunnerSearch('')} className="mt-1 text-xs font-semibold text-primary-400 hover:text-primary-300">
+                Ver todos
+              </button>
             )}
           </div>
 
@@ -337,26 +365,6 @@ export default function Dashboard() {
           </div>
 
           <div>
-            <label className="block text-sm text-slate-300 mb-1">Desde</label>
-            <input
-              type="date"
-              className="w-full rounded-xl bg-slate-900/60 border border-slate-700 text-slate-200 px-3 py-2"
-              value={from}
-              onChange={(e) => setFrom(e.target.value)}
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm text-slate-300 mb-1">Hasta</label>
-            <input
-              type="date"
-              className="w-full rounded-xl bg-slate-900/60 border border-slate-700 text-slate-200 px-3 py-2"
-              value={to}
-              onChange={(e) => setTo(e.target.value)}
-            />
-          </div>
-
-          <div>
             <label className="block text-sm text-slate-300 mb-1">Agrupar</label>
             <select
               className="w-full rounded-xl bg-slate-900/60 border border-slate-700 text-slate-200 px-3 py-2"
@@ -371,10 +379,10 @@ export default function Dashboard() {
       </Card>
 
       <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-5">
-        <KPICard title="Sesiones de entrenamiento" value={periodSummary.sessions} icon={Activity} color="blue" />
-        <KPICard title="Distancia total" value={`${periodSummary.totalKm.toFixed(1)} km`} icon={TrendingUp} color="orange" />
-        <KPICard title="Ritmo promedio" value={formatPace(periodSummary.avgPaceMinPerKm)} icon={Timer} color="green" />
-        <KPICard title="RPE promedio" value={periodSummary.avgRpe.toFixed(1)} icon={Zap} color="purple" />
+        <KPICard title="Sesiones de entrenamiento" value={periodSummary.sessions} icon={Activity} color="blue" trend={trend(periodSummary.sessions, prevSummary.sessions)} />
+        <KPICard title="Distancia total" value={`${periodSummary.totalKm.toFixed(1)} km`} icon={TrendingUp} color="orange" trend={trend(periodSummary.totalKm, prevSummary.totalKm)} />
+        <KPICard title="Ritmo promedio" value={formatPace(periodSummary.avgPaceMinPerKm)} icon={Timer} color="green" trend={trend(periodSummary.avgPaceMinPerKm, prevSummary.avgPaceMinPerKm, true)} />
+        <KPICard title="RPE promedio" value={periodSummary.avgRpe.toFixed(1)} icon={Zap} color="purple" trend={trend(periodSummary.avgRpe, prevSummary.avgRpe)} />
         <KPICard title="Tasa de dolor" value={`${(painRatePeriodFromLogs * 100).toFixed(0)}%`} icon={Heart} color="red" />
       </div>
 
@@ -429,23 +437,11 @@ export default function Dashboard() {
             </ResponsiveContainer>
           </div>
         </Card>
-        {!runnerId && (topStreaks ?? []).length > 0 && (
-          <Card gradient>
-            <h3 className="text-xl font-bold text-white mb-4 font-display">🏆 Top 5 Rachas Históricas</h3>
-            <div className="space-y-2">
-              {(topStreaks ?? []).map((t: any, idx: number) => (
-                <div key={t.runnerId} className="flex items-center justify-between rounded-xl border border-slate-700 bg-slate-900/40 p-3">
-                  <div className="text-sm text-slate-200">
-                    <span className="font-semibold">{idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `${idx + 1}°`}</span>{' '}
-                    <span className="ml-2">{t.fullName}</span>
-                  </div>
-                  <div className="text-sm font-semibold text-amber-400">{t.bestStreak > 0 ? `🔥 ${t.bestStreak}` : '—'}</div>
-                </div>
-              ))}
-            </div>
-          </Card>
-        )}
       </div>
+
+      <PeriodInsights from={from} to={to} runnerId={runnerId ?? undefined} categoryId={effectiveCategoryId} />
+
+      {!runnerId && <StreakRanking />}
 
       {runnerId && (logsWithNotes?.length ?? 0) > 0 && (
         <Card gradient>

@@ -1,8 +1,9 @@
-﻿using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using RunTrack.Api.Contracts;
 using RunTrack.Api.Data;
+using RunTrack.Api.Services;
 using RunTrack.Api.Domain.Entities;
 using RunTrack.Api.Auth;
 
@@ -37,7 +38,7 @@ namespace RunTrack.Api.Controllers
                 var runnerIdFromKey = User.GetRunnerId();
                 if (runnerIdFromKey is null) return Forbid();
 
-                q = q.Where(n => n.RunnerId == runnerIdFromKey.Value);
+                q = q.Where(n => n.RunnerId == runnerIdFromKey.Value && !n.Type.StartsWith(CoachNotifications.Prefix));
             }
             else if (User.IsCoach())
             {
@@ -106,6 +107,9 @@ namespace RunTrack.Api.Controllers
         {
             var n = await _context.Notifications.FirstOrDefaultAsync(x => x.Id == id);
             if (n is null) return NotFound();
+            // Un runner solo marca las suyas (y nunca las del coach)
+            if (User.IsRunner() && (n.RunnerId != User.GetRunnerId() || CoachNotifications.IsCoachType(n.Type)))
+                return NotFound();
 
             if (!n.IsRead)
             {

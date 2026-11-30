@@ -1,15 +1,21 @@
-﻿using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using RunTrack.Api.Auth;
 using RunTrack.Api.Data;
 using RunTrack.Api.Serialization;
 using RunTrack.Api.Services;
+using RunTrack.Api.Services.Accounts;
+using RunTrack.Api.Services.Campaigns;
+using RunTrack.Api.Services.Email;
+using RunTrack.Api.Swagger;
 
 namespace RunTrack.Api
 {
@@ -18,14 +24,6 @@ namespace RunTrack.Api
         public static void Main(string[] args)
         {
             var builder = WebApplication.CreateBuilder(args);
-            var config = builder.Configuration;
-
-            // ---------- Configuración obligatoria ----------
-            var jwt = config.GetSection("Jwt").Get<JwtOptions>() ?? new JwtOptions();
-            if (string.IsNullOrWhiteSpace(jwt.SecretKey) || jwt.SecretKey.Length < JwtOptions.MinSecretLength)
-                throw new InvalidOperationException(
-                    $"Jwt:SecretKey no está configurada o tiene menos de {JwtOptions.MinSecretLength} caracteres. " +
-                    "Definila con la variable de entorno Jwt__SecretKey o con dotnet user-secrets.");
 
             // ---------- Servicios ----------
             builder.Services.AddControllers()
@@ -33,20 +31,61 @@ namespace RunTrack.Api
 
             builder.Services.AddDbContext<RunTrackDbContext>(options =>
                 options.UseSqlServer(
-                    config.GetConnectionString("DefaultConnection"),
+                    builder.Configuration.GetConnectionString("DefaultConnection"),
                     sql => sql.EnableRetryOnFailure(5, TimeSpan.FromSeconds(10), null)));
 
-            builder.Services.Configure<CoachAuthOptions>(config.GetSection("CoachAuth"));
-            builder.Services.Configure<JwtOptions>(config.GetSection("Jwt"));
+            builder.Services.Configure<ApiKeyOptions>(builder.Configuration.GetSection("Auth"));
+            builder.Services.Configure<CoachAuthOptions>(builder.Configuration.GetSection("CoachAuth"));
+            builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));
             builder.Services.AddScoped<JwtService>();
             builder.Services.AddScoped<StreakService>();
             builder.Services.AddScoped<IRunnerActionsPolicy, RunnerActionsPolicy>();
 
+            // ---------- Cuentas y correo ----------
+            builder.Services.AddSingleton(TimeProvider.System);
+            builder.Services.Configure<AccountOptions>(builder.Configuration.GetSection("Accounts"));
+            builder.Services.Configure<MembershipOptions>(builder.Configuration.GetSection("Membership"));
+            builder.Services.Configure<EmailOptions>(builder.Configuration.GetSection("Email"));
+            builder.Services.AddScoped<AccountResolver>();
+            builder.Services.AddScoped<AuthCodeService>();
+            builder.Services.AddMemoryCache();
+            builder.Services.AddScoped<RunTrack.Api.Services.Accounts.Passkeys.PasskeyService>();
+            builder.Services.AddSingleton<IGoogleTokenValidator, GoogleTokenValidator>();
+            builder.Services.AddHttpClient(GmailApiEmailSender.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(20));
+            builder.Services.AddSingleton<GmailAccessTokenCache>();
+            builder.Services.AddScoped<GmailApiEmailSender>();
+            builder.Services.AddScoped<SmtpEmailSender>();
+            builder.Services.AddScoped<LogEmailSender>();
+            builder.Services.AddScoped<IEmailSender>(sp =>
+                sp.GetRequiredService<IOptions<EmailOptions>>().Value.Provider switch
+                {
+                    "gmail_api" => sp.GetRequiredService<GmailApiEmailSender>(),
+                    "smtp" => sp.GetRequiredService<SmtpEmailSender>(),
+                    _ => sp.GetRequiredService<LogEmailSender>(),
+                });
+
+            // ---------- Correos del coach (envío en segundo plano) ----------
+            builder.Services.AddScoped<EmailCampaignService>();
+            builder.Services.AddSingleton<EmailCampaignQueue>();
+            builder.Services.AddHostedService<EmailCampaignWorker>();
+
             // ---------- Autenticación JWT ----------
+            // Se configura en tiempo de ejecución a partir de JwtOptions. Si la clave no está
+            // configurada, la API sigue funcionando con el esquema anterior (X-Api-Key) y
+            // ningún token es aceptado.
             builder.Services
                 .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-                .AddJwtBearer(options =>
+                .AddJwtBearer();
+
+            builder.Services
+                .AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
+                .Configure<IOptions<JwtOptions>>((options, jwtAccessor) =>
                 {
+                    var jwt = jwtAccessor.Value;
+                    var signingKey = jwt.IsConfigured
+                        ? Encoding.UTF8.GetBytes(jwt.SecretKey)
+                        : RandomNumberGenerator.GetBytes(64); // sin clave real, ningún token valida
+
                     options.TokenValidationParameters = new TokenValidationParameters
                     {
                         ValidateIssuer = true,
@@ -55,7 +94,7 @@ namespace RunTrack.Api
                         ValidateIssuerSigningKey = true,
                         ValidIssuer = jwt.Issuer,
                         ValidAudience = jwt.Audience,
-                        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwt.SecretKey)),
+                        IssuerSigningKey = new SymmetricSecurityKey(signingKey),
                         ClockSkew = TimeSpan.FromMinutes(1),
                     };
 
@@ -99,13 +138,22 @@ namespace RunTrack.Api
 
             builder.Services.AddAuthRateLimiting();
 
-            // ---------- CORS: solo los orígenes configurados ----------
-            var allowedOrigins = config.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? Array.Empty<string>();
-            builder.Services.AddCors(options =>
-                options.AddPolicy("Frontend", policy =>
-                    policy.WithOrigins(allowedOrigins)
-                          .AllowAnyHeader()
-                          .AllowAnyMethod()));
+            // ---------- CORS ----------
+            // Con Cors:AllowedOrigins configurado, solo esos orígenes pueden llamar a la API.
+            // Sin configurar se mantiene el comportamiento anterior (cualquier origen).
+            builder.Services.AddCors();
+            builder.Services
+                .AddOptions<CorsOptions>()
+                .Configure<IConfiguration>((options, config) =>
+                {
+                    var origins = config.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? Array.Empty<string>();
+                    options.AddPolicy("Frontend", policy =>
+                    {
+                        if (origins.Length > 0) policy.WithOrigins(origins);
+                        else policy.AllowAnyOrigin();
+                        policy.AllowAnyHeader().AllowAnyMethod().WithExposedHeaders("X-Total-Count");
+                    });
+                });
 
             builder.Services.Configure<ForwardedHeadersOptions>(options =>
             {
@@ -130,12 +178,39 @@ namespace RunTrack.Api
                     BearerFormat = "JWT",
                     Reference = new OpenApiReference { Type = ReferenceType.SecurityScheme, Id = "Bearer" },
                 };
+                var apiKey = new OpenApiSecurityScheme
+                {
+                    Description = "Esquema anterior (obsoleto, solo durante la transición).",
+                    Name = "X-Api-Key",
+                    In = ParameterLocation.Header,
+                    Type = SecuritySchemeType.ApiKey,
+                    Reference = new OpenApiReference { Type = ReferenceType.SecurityScheme, Id = "ApiKey" },
+                };
                 options.AddSecurityDefinition("Bearer", bearer);
-                options.AddSecurityRequirement(new OpenApiSecurityRequirement { { bearer, new List<string>() } });
+                options.AddSecurityDefinition("ApiKey", apiKey);
+                options.AddSecurityRequirement(new OpenApiSecurityRequirement
+                {
+                    { bearer, new List<string>() },
+                    { apiKey, new List<string>() },
+                });
+                options.OperationFilter<AddRunnerUsernameHeaderOperationFilter>();
             });
 
             // ---------- Pipeline ----------
             var app = builder.Build();
+
+            var startupLog = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("RunTrack.Startup");
+            if (!app.Services.GetRequiredService<IOptions<JwtOptions>>().Value.IsConfigured)
+                startupLog.LogWarning("Jwt:SecretKey no está configurada: los tokens JWT están deshabilitados.");
+            if (app.Services.GetRequiredService<IOptions<ApiKeyOptions>>().Value.LegacyApiKeysEnabled)
+                startupLog.LogWarning("Las llaves X-Api-Key siguen habilitadas (Auth:LegacyApiKeysEnabled). Desactivarlas al terminar la transición.");
+            var emailProvider = app.Services.GetRequiredService<IOptions<EmailOptions>>().Value.Provider;
+            if (emailProvider == "log")
+                startupLog.LogWarning("El envío de correos no está configurado: los correos se escriben en el log en lugar de enviarse.");
+            else
+                startupLog.LogInformation("Envío de correos: {Provider}", emailProvider);
+            if ((app.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? Array.Empty<string>()).Length == 0)
+                startupLog.LogWarning("Cors:AllowedOrigins no está configurado: la API acepta pedidos de cualquier origen.");
 
             app.UseForwardedHeaders();
 
@@ -145,16 +220,14 @@ namespace RunTrack.Api
                 app.UseSwaggerUI();
                 app.UseDeveloperExceptionPage();
             }
-            else
-            {
-                app.UseHsts();
-            }
 
             app.UseHttpsRedirection();
             app.UseRouting();
             app.UseCors("Frontend");
             app.UseRateLimiter();
+            app.UseMiddleware<ApiKeyAuthMiddleware>();
             app.UseAuthentication();
+            app.UseMiddleware<LinkOnlyGuardMiddleware>();
             app.UseAuthorization();
             app.MapControllers();
             app.Run();

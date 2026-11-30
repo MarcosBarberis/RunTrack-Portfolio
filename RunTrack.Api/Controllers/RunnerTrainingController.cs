@@ -33,7 +33,7 @@ namespace RunTrack.Api.Controllers
             if (!runnerId.HasValue)
                 return Unauthorized("Runner inválido.");
 
-            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var today = LocalClock.Today;
 
             var decision = await _policy.CanUpsertTrainingData(trainingEventId, today);
             if (!decision.Allowed)
@@ -104,6 +104,9 @@ namespace RunTrack.Api.Controllers
 
             _context.Attendances.Add(attendance);
             _context.WorkoutLogs.Add(workout);
+            CoachNotifications.AddWorkoutNote(_context, runnerId.Value,
+                CoachNotifications.JoinMessages(dto.Note, dto.Notes), dto.HadPain,
+                CoachNotifications.EventTitle(trainingEvent), trainingEventId);
 
             await _context.SaveChangesAsync();
 

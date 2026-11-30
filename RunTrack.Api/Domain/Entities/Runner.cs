@@ -1,4 +1,4 @@
-﻿namespace RunTrack.Api.Domain.Entities
+namespace RunTrack.Api.Domain.Entities
 {
     public class Runner
     {
@@ -28,6 +28,14 @@
 
         public DateTime? TermsAcceptedAt { get; set; }
         public string? TermsVersion { get; set; }
+
+        // ---------- Cuenta (etapa 2: login con correo, contraseña o Google) ----------
+        // Todos opcionales: los runners existentes siguen funcionando sin completarlos.
+        public string? Email { get; set; }              // verificado con un código
+        public DateTime? EmailVerifiedAtUtc { get; set; }
+        public string? PasswordHash { get; set; }       // BCrypt
+        public string? GoogleSubject { get; set; }      // id estable de la cuenta de Google
+        public DateTime? LastLoginAtUtc { get; set; }
 
     }
 }

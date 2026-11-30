@@ -2,10 +2,12 @@ import { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { Search, Filter, Plus, Power, Pencil } from 'lucide-react';
+import DeleteButton from '../components/DeleteButton';
 
 import { apiClient } from '../services/api';
 import Card from '../components/Card';
 import Loading from '../components/Loading';
+import Pagination, { usePaged } from '../components/Pagination';
 import type { Category, CategoryUpsertDto } from '../services/api';
 import { Runner } from '../types';
 
@@ -148,6 +150,8 @@ export default function Categories() {
     });
   }, [categories, searchTerm, statusFilter]);
 
+  const paged = usePaged(filteredCategories, [searchTerm, statusFilter]);
+
   if (isLoading) return <Loading />;
 
   return (
@@ -223,7 +227,7 @@ export default function Categories() {
             </thead>
 
             <tbody className="divide-y divide-slate-700/50">
-              {filteredCategories.map((cat) => (
+              {paged.pageItems.map((cat) => (
                 <tr key={cat.id} className="hover:bg-slate-700/30 transition-colors">
                   <td className="px-6 py-4 whitespace-nowrap">
                     <div className="text-sm font-medium text-white">{cat.name}</div>
@@ -266,6 +270,13 @@ export default function Categories() {
                         <Power className="w-4 h-4" />
                         {cat.isActive ? 'Desactivar' : 'Activar'}
                       </button>
+
+                      <DeleteButton
+                        what="la categoría"
+                        name={cat.name ?? ''}
+                        onDelete={() => apiClient.deleteCategory(cat.id)}
+                        onDeleted={() => qc.invalidateQueries({ queryKey: ['categories'] })}
+                      />
                     </div>
                   </td>
                 </tr>
@@ -274,9 +285,7 @@ export default function Categories() {
           </table>
         </div>
 
-        <div className="mt-4 text-sm text-slate-400">
-          Mostrando {filteredCategories.length} de {(categories as any)?.length || 0} categorías
-        </div>
+        <Pagination page={paged.page} total={paged.total} onChange={paged.setPage} noun="categorías" />
       </Card>
 
       {/* Modal Alta/Edición */}

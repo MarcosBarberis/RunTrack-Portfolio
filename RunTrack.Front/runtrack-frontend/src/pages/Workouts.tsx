@@ -1,9 +1,10 @@
-import { useState, useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useState, useEffect } from 'react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { apiClient } from '../services/api';
 import { formatDate, formatDateISO, formatDateAR, exportToCSV } from '../utils/helpers';
 import Card from '../components/Card';
 import Loading from '../components/Loading';
+import Pagination, { PAGE_SIZE } from '../components/Pagination';
 import { Calendar, Filter, Download, User } from 'lucide-react';
 
 function formatPaceSafe(paceMinPerKm: any) {
@@ -32,19 +33,29 @@ export default function Workouts() {
     to: formatDateISO(today),
   });
 
-  const [categoryFilter, setCategoryFilter] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<number | ''>('');
   const [runnerFilter, setRunnerFilter] = useState<number | ''>('');
+  const [page, setPage] = useState(1);
 
-  // Workouts con rango (y runner si está seleccionado)
-  const { data: workouts = [], isLoading } = useQuery({
-    queryKey: ['workout-logs', dateRange, runnerFilter],
+  // Volver a la página 1 cuando cambian los filtros
+  useEffect(() => setPage(1), [dateRange, categoryFilter, runnerFilter]);
+
+  // Página de 20 entrenamientos, filtrada en el servidor
+  const { data, isLoading, isFetching } = useQuery({
+    queryKey: ['workout-logs', 'page', dateRange, runnerFilter, categoryFilter, page],
     queryFn: () =>
-      apiClient.getWorkoutLogs({
+      apiClient.getWorkoutLogsPage({
         from: dateRange.from,
         to: dateRange.to,
-        ...(runnerFilter ? { runnerId: String(runnerFilter) } : {}),
+        page,
+        pageSize: PAGE_SIZE,
+        runnerId: runnerFilter,
+        categoryId: categoryFilter,
       }),
+    placeholderData: keepPreviousData,
   });
+  const filteredWorkouts = data?.items ?? [];
+  const total = data?.total ?? 0;
 
   // Select de runners
   const { data: runners } = useQuery({
@@ -52,21 +63,28 @@ export default function Workouts() {
     queryFn: () => apiClient.getRunners(),
   });
 
-  const categories = useMemo(() => {
-    if (!workouts) return [];
-    return Array.from(new Set(workouts.map((w: any) => w.categoryName).filter(Boolean))).sort();
-  }, [workouts]);
+  const { data: categories = [] } = useQuery({
+    queryKey: ['categories'],
+    queryFn: () => apiClient.getCategories(),
+  });
 
-  const filteredWorkouts = useMemo(() => {
-    if (!workouts) return [];
-    return workouts.filter((workout: any) => {
-      const matchesCategory = !categoryFilter || workout.categoryName === categoryFilter;
-      return matchesCategory;
-    });
-  }, [workouts, categoryFilter]);
+  const [exporting, setExporting] = useState(false);
 
-  const handleExport = () => {
-    const exportData = filteredWorkouts.map((w: any) => {
+  const handleExport = async () => {
+    setExporting(true);
+    let all: any[] = [];
+    try {
+      // El CSV incluye todo el período filtrado, no solo la página visible
+      all = await apiClient.getWorkoutLogs({
+        from: dateRange.from,
+        to: dateRange.to,
+        ...(runnerFilter ? { runnerId: String(runnerFilter) } : {}),
+        ...(categoryFilter ? { categoryId: String(categoryFilter) } : {}),
+      });
+    } finally {
+      setExporting(false);
+    }
+    const exportData = all.map((w: any) => {
       // ✅ Nombres reales del DTO
       const durationMin = w.durationMin ?? 0;
       const pace = w.paceMinPerKm ?? (w.distanceKm > 0 ? durationMin / w.distanceKm : 0);
@@ -92,7 +110,7 @@ export default function Workouts() {
 
   return (
     <div className="space-y-6 animate-fadeIn">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-4xl font-bold font-display bg-gradient-to-r from-primary-400 via-accent-500 to-highlight-400 bg-clip-text text-transparent">
             Entrenamientos
@@ -105,7 +123,7 @@ export default function Workouts() {
           className="flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-primary-500 to-accent-500 text-white rounded-xl font-semibold hover:shadow-lg hover:shadow-primary-500/50 transition-all duration-300"
         >
           <Download className="w-5 h-5" />
-          Exportar CSV
+          {exporting ? 'Exportando…' : 'Exportar CSV'}
         </button>
       </div>
 
@@ -165,13 +183,13 @@ export default function Workouts() {
               <Filter className="absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400 w-5 h-5" />
               <select
                 value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value)}
+                onChange={(e) => setCategoryFilter(e.target.value ? Number(e.target.value) : '')}
                 className="w-full pl-10 pr-4 py-3 bg-slate-900/50 border border-slate-700 rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent appearance-none cursor-pointer"
               >
                 <option value="">Todas</option>
-                {categories.map((cat, idx) => (
-                  <option key={`${cat}-${idx}`} value={cat}>
-                    {cat}
+                {categories.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.name}
                   </option>
                 ))}
               </select>
@@ -282,8 +300,8 @@ export default function Workouts() {
           </table>
         </div>
 
-        <div className="mt-4 text-sm text-slate-400">
-          Mostrando {filteredWorkouts.length} entrenamientos
+        <div className={isFetching ? 'opacity-60' : ''}>
+          <Pagination page={page} total={total} onChange={setPage} noun="entrenamientos" />
         </div>
       </Card>
     </div>

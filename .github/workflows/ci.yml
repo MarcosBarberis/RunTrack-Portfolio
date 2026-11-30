@@ -10,15 +10,174 @@ permissions:
 
 jobs:
   api:
-    name: API (.NET 8)
+    name: API (.NET 8) + pruebas
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-      - run: dotnet restore RunTrack.Api/RunTrack.Api.csproj
-      - run: dotnet build RunTrack.Api/RunTrack.Api.csproj -c Release --no-restore
+      - run: dotnet restore RunTrack.sln
+      - run: dotnet build RunTrack.sln -c Release --no-restore
+      - run: dotnet test RunTrack.sln -c Release --no-build --logger "console;verbosity=normal" --logger GitHubActions
+
+  db:
+    name: Migraciones contra SQL Server
+    runs-on: ubuntu-latest
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "Ci_Pass_12345!"
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P 'Ci_Pass_12345!' -Q 'SELECT 1' || exit 1"
+          --health-interval 10s --health-timeout 5s --health-retries 20
+    env:
+      FRESH_DB: "Server=localhost,1433;Database=RunTrackFresh;User Id=sa;Password=Ci_Pass_12345!;TrustServerCertificate=True"
+      SCRIPT_DB: "Server=localhost,1433;Database=RunTrackScript;User Id=sa;Password=Ci_Pass_12345!;TrustServerCertificate=True"
+      PROD_LIKE_DB: "Server=localhost,1433;Database=RunTrackProdLike;User Id=sa;Password=Ci_Pass_12345!;TrustServerCertificate=True"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet tool install --global dotnet-ef --version 8.0.11
+      - run: dotnet build RunTrack.Api/RunTrack.Api.csproj -c Release
+
+      - name: El snapshot coincide con el modelo
+        run: dotnet ef migrations has-pending-model-changes --project RunTrack.Api --configuration Release --no-build
+
+      - name: Todas las migraciones se aplican sobre una base vacía
+        run: dotnet ef database update --project RunTrack.Api --configuration Release --no-build --connection "$FRESH_DB"
+
+      - name: Base con las migraciones previas a la etapa 2
+        run: dotnet ef database update 20260526171718_AddRunnerStreaks --project RunTrack.Api --configuration Release --no-build --connection "$SCRIPT_DB"
+
+      - name: El script SQL manual se aplica (dos veces, es idempotente)
+        run: |
+          docker cp database/migrations/20261022120000_AddAccounts.sql ${{ job.services.mssql.id }}:/tmp/m.sql
+          for i in 1 2; do
+            out=$(docker exec ${{ job.services.mssql.id }} /opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -P 'Ci_Pass_12345!' -d RunTrackScript -i /tmp/m.sql 2>&1) \
+              || { echo "::error title=Script SQL (pasada $i)::$(echo "$out" | tr '\n' ' ')"; exit 1; }
+          done
+
+      - name: Después del script, EF no tiene nada pendiente
+        run: |
+          out=$(dotnet ef database update --project RunTrack.Api --configuration Release --no-build --connection "$SCRIPT_DB" 2>&1) \
+            || { echo "::error title=EF después del script::$(echo "$out" | tail -5 | tr '\n' ' ')"; exit 1; }
+          out=$(docker exec ${{ job.services.mssql.id }} /opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -P 'Ci_Pass_12345!' -d RunTrackScript -h -1 -Q "SET NOCOUNT ON; IF (SELECT COUNT(*) FROM __EFMigrationsHistory WHERE MigrationId='20261022120000_AddAccounts') <> 1 THROW 50000, 'historial duplicado o faltante', 1; IF COL_LENGTH('dbo.Runners','PasswordHash') IS NULL THROW 50001, 'falta columna', 1; SELECT 'ok';" 2>&1) \
+            || { echo "::error title=Verificación final::$(echo "$out" | tr '\n' ' ')"; exit 1; }
+
+      - name: "Base como producción: reparación + script en dos partes (sin GO)"
+        run: |
+          C=${{ job.services.mssql.id }}
+          run_sql() {
+            docker cp "$1" $C:/tmp/s.sql
+            out=$(docker exec $C /opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -P 'Ci_Pass_12345!' -d RunTrackProdLike -i /tmp/s.sql 2>&1) \
+              || { echo "::error title=$1::$(echo "$out" | tr '\n' ' ')"; exit 1; }
+          }
+          q() {
+            out=$(docker exec $C /opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -P 'Ci_Pass_12345!' -d RunTrackProdLike -h -1 -Q "SET NOCOUNT ON; $1" 2>&1) \
+              || { echo "::error title=Verificación::$(echo "$out" | tr '\n' ' ')"; exit 1; }
+          }
+          dotnet ef database update 20260526171718_AddRunnerStreaks --project RunTrack.Api --configuration Release --no-build --connection "$PROD_LIKE_DB"
+          # Igual que producción: la migración de entrenamientos libres aplicada pero sin registrar,
+          # y las columnas de duración como int.
+          q "DELETE FROM __EFMigrationsHistory WHERE MigrationId='20260511223959_AddSelfRegisteredFieldsToWorkoutLog'; IF (SELECT DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME='PlannedWorkouts' AND COLUMN_NAME='TargetDurationMin') <> 'int' ALTER TABLE PlannedWorkouts ALTER COLUMN TargetDurationMin int NULL;"
+          run_sql database/migrations/00_reparar-historial.sql
+          run_sql database/migrations/00_reparar-historial.sql
+          q "IF (SELECT COUNT(*) FROM __EFMigrationsHistory WHERE MigrationId='20260511223959_AddSelfRegisteredFieldsToWorkoutLog') <> 1 THROW 50010, 'reparación: historial', 1; IF EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE COLUMN_NAME IN ('DurationMin','TargetDurationMin') AND DATA_TYPE <> 'decimal') THROW 50011, 'reparación: tipos', 1;"
+          run_sql database/migrations/20261022120000_AddAccounts_parte1.sql
+          run_sql database/migrations/20261022120000_AddAccounts_parte2.sql
+          run_sql database/migrations/20261022120000_AddAccounts_parte1.sql
+          run_sql database/migrations/20261022120000_AddAccounts_parte2.sql
+          run_sql database/migrations/20261026120000_AddEmailCampaigns.sql
+          run_sql database/migrations/20261026120000_AddEmailCampaigns.sql
+          run_sql database/migrations/20261125120000_AddPasskeys.sql
+          run_sql database/migrations/20261125120000_AddPasskeys.sql
+          out=$(dotnet ef migrations list --project RunTrack.Api --configuration Release --no-build --connection "$PROD_LIKE_DB" 2>&1)
+          if echo "$out" | grep -q "(Pending)"; then echo "::error title=Migraciones pendientes::$(echo "$out" | grep Pending | tr '\n' ' ')"; exit 1; fi
+
+  e2e:
+    name: Punta a punta (API + SQL Server + navegador)
+    runs-on: ubuntu-latest
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "Ci_Pass_12345!"
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P 'Ci_Pass_12345!' -Q 'SELECT 1' || exit 1"
+          --health-interval 10s --health-timeout 5s --health-retries 20
+    env:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: "Server=localhost,1433;Database=RunTrackE2E;User Id=sa;Password=Ci_Pass_12345!;TrustServerCertificate=True"
+      Jwt__SecretKey: "clave-jwt-solo-para-la-prueba-e2e-de-ci-0000000000"
+      CoachAuth__Username: "coach-e2e"
+      CoachAuth__PasswordHash: '$2a$11$XwU0jvOk75r1z6oatJ9zQeqRb0f2y7gPnOoBvE2yEH4YOSB6MA0AS'
+      Auth__ApiKeys__0__Key: "llave-coach-e2e"
+      Auth__LoginRateLimitPerMinute: "1000"
+      # Google habilitado en la API (no se llama: en CI no hay Google real).
+      Accounts__GoogleClientId: "e2e-client.apps.googleusercontent.com"
+      COACH_USER: "coach-e2e"
+      COACH_PASS: "E2e-Coach-Pass-2026"
+      LEGACY_COACH_KEY: "llave-coach-e2e"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: dotnet tool install --global dotnet-ef --version 8.0.11
+      - run: dotnet build RunTrack.Api/RunTrack.Api.csproj -c Release
+
+      - name: Base de datos con todas las migraciones y un runner
+        run: |
+          out=$(dotnet ef database update --project RunTrack.Api --configuration Release --no-build --connection "$ConnectionStrings__DefaultConnection" 2>&1) \
+            || { echo "::error title=Migraciones E2E::$(echo "$out" | tail -8 | tr '\n' ' ')"; exit 1; }
+          C=${{ job.services.mssql.id }}
+          for f in database/migrations/00_reparar-historial.sql e2e/seed.sql; do
+            docker cp "$f" $C:/tmp/s.sql
+            out=$(docker exec $C /opt/mssql-tools18/bin/sqlcmd -C -b -I -S localhost -U sa -P 'Ci_Pass_12345!' -d RunTrackE2E -i /tmp/s.sql 2>&1) \
+              || { echo "::error title=$f::$(echo "$out" | tr '\n' ' ')"; exit 1; }
+          done
+
+      - name: Levantar la API
+        run: |
+          # Desde la carpeta del proyecto, como en Docker, para que cargue appsettings.json
+          nohup dotnet bin/Release/net8.0/RunTrack.Api.dll --urls http://localhost:5053 > ../api.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://localhost:5053/api/health && exit 0; sleep 1; done
+          echo "::error title=La API no arrancó::$(tail -30 ../api.log | tr '\n' ' ')"; exit 1
+        working-directory: RunTrack.Api
+
+      - name: Compilar y servir el frontend
+        working-directory: RunTrack.Front/runtrack-frontend
+        env:
+          VITE_API_URL: http://localhost:5053
+        run: |
+          npm ci
+          npm run build
+          nohup npx vite preview --port 4173 --strictPort > ../../web.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://localhost:4173/ > /dev/null && exit 0; sleep 1; done
+          echo "::error title=El frontend no arrancó::$(tail -20 ../../web.log | tr '\n' ' ')"; exit 1
+
+      - name: Recorrer la app en el navegador
+        working-directory: e2e
+        env:
+          API_LOG: ${{ github.workspace }}/api.log
+          MSSQL_CONTAINER: ${{ job.services.mssql.id }}
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          node run.mjs || { echo "::error title=Log de la API::$(grep -E 'fail|error|Exception' -i ../api.log | tail -15 | tr '\n' ' ')"; exit 1; }
 
   web:
     name: Frontend (React + Vite)

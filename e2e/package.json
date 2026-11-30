@@ -1,0 +1,12 @@
+{
+  "name": "runtrack-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Prueba de punta a punta: API real + SQL Server + frontend en un navegador.",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.48.2"
+  }
+}

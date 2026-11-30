@@ -1,3 +1,4 @@
+import RunnerSignIn from "./pages/RunnerSignIn";
 import RunnerLogin from "./pages/RunnerLogin";
 import RequireRunnerDni from "./components/RequireRunnerDni";
 import { Routes, Route, Navigate } from "react-router-dom";
@@ -9,6 +10,7 @@ import Layout from "./components/Layout";
 import Home from "./pages/Home";
 import Login from "./pages/Login";
 import CoachLogin from "./pages/CoachLogin";
+import Privacy from "./pages/Privacy";
 
 // Coach
 import Dashboard from "./pages/Dashboard";
@@ -24,18 +26,30 @@ import Documents from "./pages/Documents";
 import RunnerPlan from "./pages/RunnerPlan";
 import RunnerEvent from "./pages/RunnerEvent";
 
+// Cuentas
+import ForgotPassword from "./pages/ForgotPassword";
+import AccountSetup from "./pages/AccountSetup";
+import AccountSettings from "./pages/AccountSettings";
+import Emails from "./pages/Emails";
+import AccountSetupGate from "./components/AccountSetupGate";
+
 export default function App() {
   return (
     <Routes>
       {/* PUBLIC */}
       <Route path="/" element={<Home />} />
       <Route path="/login" element={<Login />} />
+      <Route path="/privacidad" element={<Privacy />} />
 
-      {/* ✅ Login del runner (público) */}
-      <Route path="/runner/login" element={<RunnerLogin />} />
+      {/* Primera vez: DNI para vincular Google (público). El ingreso de siempre es /login. */}
+      <Route path="/vincular" element={<RunnerLogin />} />
+      <Route path="/runner/login" element={<RunnerSignIn />} />
 
-      {/* ✅ Login del coach (público) */}
+      {/* Ingreso del coach: Google o usuario y contraseña (público) */}
       <Route path="/coach-login" element={<CoachLogin />} />
+
+      {/* Recuperar contraseña (público) */}
+      <Route path="/recuperar-contrasena" element={<ForgotPassword />} />
 
       {/* COACH (protegido, con layout + menu coach) */}
       <Route
@@ -56,6 +70,8 @@ export default function App() {
         <Route path="eventos-entrenamiento" element={<TrainingEvents />} />
         <Route path="cuotas" element={<Billing />} />
         <Route path="documentos" element={<Documents />} />
+        <Route path="cuenta" element={<AccountSettings variant="coach" />} />
+        <Route path="correos" element={<Emails />} />
       </Route>
 
       {/* RUNNER (protegido) */}
@@ -65,7 +81,9 @@ export default function App() {
           <RequireAuth>
             <RequireRole role="runner">
               <RequireRunnerDni>
-                <RunnerPlan />
+                <AccountSetupGate>
+                  <RunnerPlan />
+                </AccountSetupGate>
               </RequireRunnerDni>
             </RequireRole>
           </RequireAuth>
@@ -78,8 +96,32 @@ export default function App() {
           <RequireAuth>
             <RequireRole role="runner">
               <RequireRunnerDni>
-                <RunnerEvent />
+                <AccountSetupGate>
+                  <RunnerEvent />
+                </AccountSetupGate>
               </RequireRunnerDni>
+            </RequireRole>
+          </RequireAuth>
+        }
+      />
+
+      <Route
+        path="/runner/cuenta/configurar"
+        element={
+          <RequireAuth>
+            <RequireRole role="runner">
+              <AccountSetup />
+            </RequireRole>
+          </RequireAuth>
+        }
+      />
+
+      <Route
+        path="/runner/cuenta"
+        element={
+          <RequireAuth>
+            <RequireRole role="runner">
+              <AccountSettings variant="runner" />
             </RequireRole>
           </RequireAuth>
         }

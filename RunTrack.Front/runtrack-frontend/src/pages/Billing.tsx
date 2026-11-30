@@ -5,6 +5,7 @@ import { Search, CreditCard, Filter } from 'lucide-react';
 
 import Card from '../components/Card';
 import Loading from '../components/Loading';
+import Pagination, { usePaged } from '../components/Pagination';
 import { formatDateAR } from '../utils/helpers';
 import { apiClient, RunnerBillingDto } from '../services/api';
 
@@ -82,6 +83,8 @@ export default function Billing() {
     });
   }, [data, search, feeFilter]);
 
+  const paged = usePaged(rows, [search, feeFilter]);
+
   function openPay(r: RunnerBillingDto) {
     setSelected(r);
     setPaidAt(new Date().toISOString().slice(0, 10));
@@ -131,10 +134,10 @@ export default function Billing() {
             >
               <option value="all">Todos</option>
               <option value="uptodate">Al día</option>
-              <option value="duesoon">Por vencer (día 25)</option>
+              <option value="duesoon">Por vencer (5 días antes)</option>
               <option value="overdue">Vencida (día 30)</option>
               <option value="notpaid">Sin pago</option>
-              <option value="blocked">Plan bloqueado (+37)</option>
+              <option value="blocked">Plan bloqueado</option>
             </select>
           </div>
 
@@ -153,14 +156,14 @@ export default function Billing() {
                 <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">DNI</th>
                 <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">Estado</th>
                 <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">Vence</th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">Bloqueo</th>
+                <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">Bloqueo desde</th>
                 <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">Plan</th>
                 <th className="px-6 py-4 text-left text-xs font-semibold text-slate-300 uppercase tracking-wider">Acciones</th>
               </tr>
             </thead>
 
             <tbody className="divide-y divide-slate-700/50">
-              {rows.map((r) => {
+              {paged.pageItems.map((r) => {
                 const info = feeInfo(r.feeStatus);
                 return (
                   <tr key={r.id} className="hover:bg-slate-700/30 transition-colors">
@@ -214,6 +217,7 @@ export default function Billing() {
             </tbody>
           </table>
         </div>
+        <Pagination page={paged.page} total={paged.total} onChange={paged.setPage} noun="runners" />
       </Card>
 
       {/* Modal registrar pago */}
@@ -258,7 +262,7 @@ export default function Billing() {
               </div>
 
               <div className="text-xs text-slate-400">
-                * “Por vencer” aparece desde el día 25. “Vencida” desde el día 30. “Plan bloqueado” desde el día 37.
+                * “Por vencer” aparece 5 días antes del vencimiento (día 25). El plan se bloquea al día siguiente del vencimiento (día 31), sin período de gracia.
               </div>
             </div>
 

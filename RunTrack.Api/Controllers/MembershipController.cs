@@ -1,9 +1,11 @@
-﻿using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using RunTrack.Api.Auth;
 using RunTrack.Api.Data;
+using Microsoft.Extensions.Options;
 using RunTrack.Api.Models;
+using RunTrack.Api.Services;
 using System.Security.Claims;
 
 namespace RunTrack.Api.Controllers;
@@ -14,13 +16,15 @@ namespace RunTrack.Api.Controllers;
 public class MembershipController : ControllerBase
 {
     private readonly RunTrackDbContext _db;
+    private readonly MembershipOptions _membership;
 
     // Versión actual de términos (por ahora hardcodeada; después la pasamos a config/DB)
     private const string CurrentTermsVersion = "1";
 
-    public MembershipController(RunTrackDbContext db)
+    public MembershipController(RunTrackDbContext db, IOptions<MembershipOptions> membership)
     {
         _db = db;
+        _membership = membership.Value;
     }
 
     [HttpGet("my-status")]
@@ -38,45 +42,11 @@ public class MembershipController : ControllerBase
         if (runner is null)
             return NotFound("Runner not found.");
 
-        // Elegimos "hoy" en fecha sin hora en UTC
-        var today = DateTime.UtcNow.Date;
+        // "Hoy" en Argentina (el servidor corre en UTC)
+        var today = LocalClock.Today.ToDateTime(TimeOnly.MinValue);
 
         // --- CUOTA ---
-        DateTime? dueDate = null;
-        DateTime? hardBlockDate = null;
-
-        var cycle = runner.BillingCycleDays <= 0 ? 30 : runner.BillingCycleDays;
-        var grace = runner.GraceDays <= 0 ? 3 : runner.GraceDays;
-
-        FeeStatus feeStatus;
-
-        if (runner.LastPaymentDate is null)
-        {
-            feeStatus = FeeStatus.NotPaidYet;
-        }
-        else
-        {
-            dueDate = runner.LastPaymentDate.Value.Date.AddDays(cycle);
-            hardBlockDate = dueDate.Value.AddDays(grace);
-
-            var dueSoonFrom = dueDate.Value.AddDays(-5); // día 25
-            if (today < dueDate.Value)
-                feeStatus = today >= dueSoonFrom ? FeeStatus.DueSoon : FeeStatus.UpToDate;
-            else
-                feeStatus = FeeStatus.Overdue;
-        }
-
-        bool planVisible;
-
-        if (runner.LastPaymentDate is null)
-        {
-            planVisible = false; // 👈 sin pago, no hay plan
-        }
-        else
-        {
-            planVisible = hardBlockDate is null ? true : today <= hardBlockDate.Value.Date;
-        }
-
+        var fee = MembershipRules.Fee(runner, today, _membership);
 
         // --- DOCUMENTOS ---
         var waiverStatus = runner.WaiverDeliveredAt is null ? DocStatus.Pending : DocStatus.Valid;
@@ -111,11 +81,12 @@ public class MembershipController : ControllerBase
 
         var dto = new MyMembershipStatusDto
         {
-            FeeStatus = feeStatus,
+            FeeStatus = fee.Status,
             LastPaymentDate = runner.LastPaymentDate?.Date,
-            DueDate = dueDate?.Date,
-            HardBlockDate = hardBlockDate?.Date,
-            PlanVisible = planVisible,
+            DueDate = fee.DueDate,
+            HardBlockDate = fee.BlockFrom,
+            PlanVisible = fee.PlanVisible,
+            DaysToDue = fee.DaysToDue,
 
             WaiverStatus = waiverStatus,
 

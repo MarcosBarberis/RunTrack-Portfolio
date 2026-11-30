@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using RunTrack.Api.Auth;
@@ -178,7 +178,7 @@ namespace RunTrack.Api.Controllers
             if (title.Length > 100)
                 return BadRequest("Title no puede superar los 100 caracteres.");
 
-            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var today = LocalClock.Today;
             if (dto.Date > today)
                 return BadRequest("No puede crear entrenamiento para una fecha futura.");
 
@@ -208,6 +208,8 @@ namespace RunTrack.Api.Controllers
             };
 
             _context.WorkoutLogs.Add(entity);
+            CoachNotifications.AddWorkoutNote(_context, runnerId, notes, dto.HadPain,
+                $"Entrenamiento libre: {title} ({dto.Date:dd/MM})", null);
             await _context.SaveChangesAsync();
 
             return CreatedAtAction(nameof(GetAll), new { id = entity.Id }, new { entity.Id });
@@ -299,7 +301,7 @@ namespace RunTrack.Api.Controllers
             if (!TryGetRunnerId(out var runnerId)) return Forbid();
 
             // ✅ REGLA #1 (centralizada)
-            var today = DateOnly.FromDateTime(DateTime.Today);
+            var today = LocalClock.Today;
             var decision = await _policy.CanUpsertTrainingData(trainingEventId, today);
             if (!decision.Allowed)
                 return StatusCode(decision.StatusCode, decision.Message);
@@ -334,7 +336,11 @@ namespace RunTrack.Api.Controllers
             log.DurationMin = dto.DurationMin;
             log.Rpe = dto.Rpe;
             log.HadPain = dto.HadPain;
-            log.Notes = string.IsNullOrWhiteSpace(dto.Notes) ? null : dto.Notes.Trim();
+            var newNotes = string.IsNullOrWhiteSpace(dto.Notes) ? null : dto.Notes.Trim();
+            if (newNotes is not null && newNotes != log.Notes)
+                CoachNotifications.AddWorkoutNote(_context, runnerId, newNotes, dto.HadPain,
+                    CoachNotifications.EventTitle(ev), trainingEventId);
+            log.Notes = newNotes;
 
             _logger.LogInformation($"[WORKOUT_LOG] Guardando WorkoutLog: RunnerId={runnerId}, TrainingEventId={trainingEventId}, IsSelfRegistered={log.IsSelfRegistered}, TrainingEventId!=null={log.TrainingEventId != null}");
 

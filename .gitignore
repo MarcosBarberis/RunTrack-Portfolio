@@ -26,3 +26,4 @@ build-check-output*.txt
 
 # Python
 __pycache__/
+*.csproj.user
